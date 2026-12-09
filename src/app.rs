@@ -4234,7 +4234,7 @@ impl App {
             #[cfg(not(feature="sdk-js"))]
             let styled=false;
             if !styled {c.painter.galley(position,galley,ink);}
-            paint::playback_bars(&c,left+content_width-21.0,center_y,self.t,self.media.playing,theme::WHITE);
+            // 歌词上岛时不画播放波浪：音乐组只留封面和歌词，播放状态由歌词推进体现。
             if self.pomo.running {
                 let alpha=smoothstep(0.88,1.0,(width-content_width)/self.lyric_focus_space());
                 crate::focus_bar::draw(&c.faded(alpha),left+content_width+self.lyric_focus_space()-14.0-crate::focus_bar::LYRIC_WIDTH/2.0,center_y,self.t,&self.pomo,self.phase_secs(self.pomo.phase),true);
