@@ -1124,8 +1124,9 @@ impl App {
         let initial_lyrics=settings.lyrics_enabled;
         #[cfg(feature="sdk-js")]
         let mut plugins = crate::sdk_spike::local::LocalPlugins::open(model::config_dir().join("local-plugins"));
+        // 测试构建不自动补装内置插件：UI 测试假定干净的插件列表，补装行为由 spike/builtin.rs 的单测直接验证。
         #[cfg(feature="sdk-js")]
-        plugins.ensure_builtin();
+        if !cfg!(test) { plugins.ensure_builtin(); }
         #[cfg(feature="sdk-js")]
         let status_pages: Vec<_> = plugins.status_pages().map(|(id, name)| (id.to_owned(), name.to_owned())).collect();
         #[cfg(not(feature="sdk-js"))]

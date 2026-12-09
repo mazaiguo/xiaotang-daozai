@@ -152,7 +152,12 @@ impl super::LocalPlugins {
                     continue;
                 }
                 let mut record = record.clone();
-                record.values = package.settings_values(&record.values);
+                // 升级按新清单补默认值；清单没声明的旧键属于用户状态，一并保留。
+                let mut values = package.settings_values(&record.values);
+                for (key, value) in record.values.iter() {
+                    values.entry(key.clone()).or_insert_with(|| value.clone());
+                }
+                record.values = values;
                 record.package = Some(package);
                 // 升级后的包改由内嵌通道维护：重装不再依赖原路径，并恢复默认授权。
                 record.builtin = true;

@@ -2250,7 +2250,12 @@ impl LocalPlugins {
     }
 
     fn uninstall(&mut self, id: &str, keep: bool) -> Result<()> {
-        let record = self.installed(id)?;
+        let record = match self.records.get(id).filter(|record| record.package.is_none()) {
+            // 「保留数据卸载」的记录只剩数据和设置：保留式卸载幂等，彻底卸载直接移除并记墓碑。
+            Some(record) if keep => return Ok(()),
+            Some(record) => record.clone(),
+            None => self.installed(id)?,
+        };
         #[cfg(windows)]
         return source_secrets::with_changes(id, &source_secrets::cleared_record(&record), || {
             self.finish_uninstall(id, keep, record)
