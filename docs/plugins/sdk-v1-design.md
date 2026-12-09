@@ -41,7 +41,7 @@ function refresh({ settings, today }) {
 | 歌词来源 · 待宿主实现 | `function refresh(i){return {lyrics:{trackId:i.track.id,lines:i.source.lines}}}`。换歌后宿主只接收当前曲目的结果 | 原音乐页 |
 | AI 额度来源 · 测试版 | 清单使用 `"owner":"quota"` 和 `"capabilities":["quota.source","timer"]`，`refresh` 返回 `quota`。 | 原 AI 额度面板中按插件名称显示来源页签 |
 | 专注事件 · 实验 | 声明 event，清单顶层写 "events":["focus.finished"]。专注计时完成时调用 event(input) | 启用插件后完成一轮专注 |
-| 一次性提醒 · Windows 实验 | 声明 notice，脚本返回 notice 对象 | 岛上的通知与未读，遵循系统内的通知和正文显示开关 |
+| 一次性提醒 · Windows 实验 | 声明 notice，脚本返回 notice 对象 | 岛上的通知与未读，遵循系统内的通知和正文显示开关；再声明 notice.body 可让提醒以正文推送 |
 | 只读数据源 · Windows 测试版 | 清单通过 `permissions.source.read` 声明 `file`、`loopback` 或 `https`。宿主将已授权数据传给 `refresh` 的 `source` 输入。 | 「设置 → 插件 → 已安装 → 授权数据源」 |
 | 皮肤 · 测试版 | `runtime: "assets"`、`owner: "appearance"`、`appearance.skin`，入口 `theme.json` | 设置 → 外观 → 皮肤 |
 | 功能图标 · 测试版 | `runtime: "assets"`、`owner: "appearance"`、`appearance.icon`，入口 `icons.json` | 设置 → 外观 → 功能图标，替换设置侧栏及功能标题卡图标 |
@@ -662,6 +662,8 @@ Windows 独立状态页同时声明 `action` 和 `apps.launch`。用户在插件
 - **图片拖放**。将 `fileDrop` 写为 `{mode:"image",extensions:["png","jpg","jpeg","webp"]}`。每项输入为 `{name,width,height,format}`。脚本可返回 `{files:[{source:0,format:"jpeg",maxSide:1600,quality:82}]}`，由岛仔等比缩小、转码并在用户确认后另存。可输出 `png`、`jpeg` 或无损 `webp`。`quality` 仅适用于 JPEG，范围 1 至 100，默认 82。输入支持最多 8 张静态图片，单张 8 MiB，最长边 8192 像素，每张最多 16,777,216 像素。单批输入和输出各最多 24 MiB。[图片压缩与转码样例](../../spike/examples/image-file-drop/plugin.json)
 
 声明 `notice` 后，三个脚本入口都可返回 `notice:{id, title, body?, icon?}`。`icon` 使用画布内置图标名称，例如 `star`，省略时沿用来源名称生成的图标。ID 为 1 至 128 字，标题为 1 至 40 字，正文可省略，超过 120 字时按 Unicode 字符截取前 120 字，其余状态和存储照常更新。每个插件同一 ID 只显示一次，60 秒内最多发出一条。提醒显示和正文遵循岛仔现有的通知开关。
+
+同时声明 `notice.body` 能力即为「以正文推送」：标题和正文始终直接显示（横幅正文行、提醒详情和锁屏都展示内容），不再跟随「显示通知正文」开关。它只改变显示方式，不改变上面的条数、去重和截断规则，适合内容不含私密对话的提醒（如内置的 Herdr Agent 提醒）。
 
 三个脚本入口共用每插件单次运行的限制，以及 30 ms、4 MiB 和 16 KiB 的展示输出上限，包含画布时展示上限为 64 KiB。可在本地试装[便签样例](../../spike/examples/sticky-notes/plugin.json)。
 

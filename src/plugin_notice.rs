@@ -50,6 +50,8 @@ pub(crate) struct Completion {
     pub icon: Option<&'static str>,
     pub action_label: Option<String>,
     pub interaction: Option<Interaction>,
+    /// 内置插件声明的「以正文推送」：提醒标题和正文不受通知预览开关影响。
+    pub push_body: bool,
 }
 
 #[derive(Debug)]
@@ -153,6 +155,7 @@ impl CardInput {
             session: self.session,
             action_label: self.action_label,
             interaction: None,
+            push_body: false,
         })
     }
 }
@@ -394,6 +397,7 @@ impl State {
                     icon: None,
                     action_label: None,
                     interaction: None,
+                    push_body: false,
                 };
                 if let Err(error) = self.queue_notice(card, now) {
                     return failure(error);

@@ -1113,6 +1113,10 @@ impl LocalPlugins {
                     return None;
                 }
                 let name = record.package.as_ref()?.manifest.name.clone();
+                let push_body = record
+                    .package
+                    .as_ref()
+                    .is_some_and(|package| package.manifest.has_capability("notice.body"));
                 let data = serde_json::to_vec(&record).ok()?;
                 // 提醒回执和私有数据共用可重启读取的原子快照。
                 if data.len() > 2 * 1024 * 1024
@@ -1131,6 +1135,7 @@ impl LocalPlugins {
                     icon: notice.icon.as_deref().and_then(crate::plugin_setting_catalog::icon_path),
                     action_label: None,
                     interaction: None,
+                    push_body,
                 }))
             })
             .collect()

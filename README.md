@@ -71,6 +71,8 @@ Windows 桌面信息岛，抬眼就能看消息、歌词、日程、天气、系
 
 集市里有**液态玻璃、我的日子、现货金价、实时工资、便签本、世界时钟、页面快捷切换和无线设备兼容包**等插件。
 
+除了集市，岛仔还内置少量官方插件（如 Herdr Agent 提醒和智谱额度），装好即用，管理方式与集市插件一致，见[内置插件说明](docs/plugins/builtin-plugins.md)。
+
 [浏览岛仔插件仓](https://github.com/Renly1994/xiaotang-daozai-plugins)
 
 ## 听歌时，歌词就在抬眼处

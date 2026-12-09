@@ -53,6 +53,7 @@ pub(super) const CAPABILITIES: &[Capability] = &[
     Capability { name: "browser.open", runtime: "js", role: Role::Helper },
     Capability { name: "event", runtime: "js", role: Role::Helper },
     Capability { name: "notice", runtime: "js", role: Role::Helper },
+    Capability { name: "notice.body", runtime: "js", role: Role::Helper },
     Capability { name: "file.drop", runtime: "js", role: Role::Helper },
     Capability { name: "navigation.goto", runtime: "js", role: Role::Helper },
     Capability { name: "selection.read", runtime: "js", role: Role::Helper },
@@ -142,6 +143,9 @@ pub(super) fn check(runtime: &str, owner: &str, names: &[String]) -> Result<Vec<
     }
     if seen.contains("browser.open") && !seen.contains("action") {
         return Err("打开浏览器链接需要同时声明 action".into());
+    }
+    if seen.contains("notice.body") && !seen.contains("notice") {
+        return Err("提醒正文推送需要同时声明 notice".into());
     }
     if seen.contains("quota.read") && owner != "status" {
         return Err("AI 额度只读权限仅适用于独立状态页".into());
@@ -235,8 +239,14 @@ mod tests {
             ("material", "tasks", &["appearance.material"]),
             ("assets", "pages", &["navigation.shortcuts", "settings", "card"]),
             ("js", "tasks", &["settings"]),
+            ("js", "status", &["status.page", "notice.body"]),
         ] {
             assert!(check(runtime, owner, &names(list)).is_err(), "{owner} {list:?}");
         }
+    }
+
+    #[test]
+    fn notice_body_requires_notice_capability() {
+        assert!(check("js", "status", &names(&["status.page", "notice", "notice.body"])).is_ok());
     }
 }

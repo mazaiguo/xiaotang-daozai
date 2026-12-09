@@ -1123,7 +1123,9 @@ impl App {
         let focus_seconds=settings.focus_minutes as f32*60.0;
         let initial_lyrics=settings.lyrics_enabled;
         #[cfg(feature="sdk-js")]
-        let plugins = crate::sdk_spike::local::LocalPlugins::open(model::config_dir().join("local-plugins"));
+        let mut plugins = crate::sdk_spike::local::LocalPlugins::open(model::config_dir().join("local-plugins"));
+        #[cfg(feature="sdk-js")]
+        plugins.ensure_builtin();
         #[cfg(feature="sdk-js")]
         let status_pages: Vec<_> = plugins.status_pages().map(|(id, name)| (id.to_owned(), name.to_owned())).collect();
         #[cfg(not(feature="sdk-js"))]

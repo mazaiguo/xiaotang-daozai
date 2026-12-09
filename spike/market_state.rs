@@ -489,6 +489,7 @@ impl LocalPlugins {
             }
             Record {
                 origin: catalog.path.clone(),
+                builtin: false,
                 from_market: true,
                 official_market: official,
                 presentation: None,

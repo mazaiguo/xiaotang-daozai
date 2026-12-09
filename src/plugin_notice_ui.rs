@@ -49,7 +49,9 @@ impl NoticeUi {
 
     fn hide_content(&mut self) {
         for notice in self.unread.iter_mut().chain(&mut self.status).chain(self.detail.iter_mut()) {
-            hide_content(notice);
+            if !notice.push_body {
+                hide_content(notice);
+            }
         }
     }
 
@@ -100,7 +102,8 @@ impl App {
                 if self.plugin_notice_ui.find(&completion.source, &completion.id).is_some() {
                     return;
                 }
-                if !self.settings.notification_preview {
+                // 「以正文推送」的插件提醒始终显示标题和正文。
+                if !self.settings.notification_preview && !completion.push_body {
                     hide_content(&mut completion);
                 }
                 let alert = Alert {
@@ -250,9 +253,12 @@ impl App {
         let Some(notice) = self.plugin_notice_ui.find(source, id) else { return; };
         source_icon(c, 22.0, 22.0, notice);
         c.centered_text(42.0, 14.0, &c.fit(&alert.title, 11.0, W::Semibold, 84.0), 11.0, W::Semibold, theme::WHITE, H::Left);
-        let preview = self.settings.notification_preview && !notice.markdown.trim().is_empty();
+        // 以正文推送的提醒，横幅第二行直接显示消息内容的首行。
+        let body = notice.markdown.lines().next().unwrap_or("").trim();
+        let push_body = notice.push_body && !body.is_empty();
+        let preview = (self.settings.notification_preview || notice.push_body) && !notice.markdown.trim().is_empty();
         let session = notice.session.is_some();
-        let caption = notice_title(notice, false);
+        let caption = if push_body { body } else { notice_title(notice, false) };
         let caption_width = if session && preview { 84.0 } else if session || preview { 154.0 } else { 223.0 };
         c.centered_text(42.0, 30.0, &c.fit(caption, 10.5, W::Regular, caption_width), 10.5, W::Regular, theme::GRAY, H::Left);
         let open = session && button(c, 204.0, 10.0, 64.0, action_label(notice, false), ("notice-banner-open", source, id));
@@ -345,7 +351,7 @@ impl App {
         }
         c.fill(15.0, 46.0, 389.0, 144.0, 9.0, theme::CARD);
         let rect = c.rect(27.0, 55.0, 365.0, 127.0);
-        let body = if !self.settings.notification_preview {
+        let body = if !self.settings.notification_preview && !notice.push_body {
             crate::tr!("通知正文已隐藏", "Notification body is hidden")
         } else if notice.markdown.trim().is_empty() {
             if notice.title.is_some() { crate::tr!("暂无详情", "No details available") } else { crate::tr!("没有可预览的回复正文", "No reply to preview") }
@@ -547,6 +553,7 @@ mod tests {
             icon: None,
             action_label: None,
             interaction: None,
+            push_body: false,
         }
     }
 
@@ -602,6 +609,29 @@ mod tests {
         app.remove_plugin_notice_source("example.agent");
         assert!(app.plugin_notice_ui.unread.is_empty());
         assert!(!app.plugin_notice_detail_open());
+    }
+
+    #[test]
+    fn push_body_notices_keep_title_and_body_when_preview_is_disabled() {
+        let _guard = crate::ui_tests::ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx, Default::default());
+        app.settings.notifications = true;
+        app.settings.notification_preview = false;
+        let mut completion = notice("example.agent", "push-one");
+        completion.push_body = true;
+        completion.title = Some("需要你处理".into());
+        app.receive_plugin_notice(Event::Completed(completion));
+        app.tick_plugin_notices(&ctx, &Env::default());
+        assert_eq!(app.plugin_notice_ui.unread[0].title.as_deref(), Some("需要你处理"));
+        assert_eq!(app.plugin_notice_ui.unread[0].markdown, "# 私有回复");
+
+        app.settings.notification_preview = true;
+        app.show_plugin_notice_detail("example.agent", "push-one");
+        assert_eq!(app.plugin_notice_ui.detail.as_ref().unwrap().markdown, "# 私有回复");
+        app.settings.notification_preview = false;
+        app.tick_plugin_notices(&ctx, &Env::default());
+        assert_eq!(app.plugin_notice_ui.detail.as_ref().unwrap().markdown, "# 私有回复");
     }
 
     #[test]

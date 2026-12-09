@@ -1,4 +1,6 @@
 //! 本地开发包的安装、状态及卡片执行。每次操作原子保存一个插件的快照。
+#[path = "builtin.rs"]
+mod builtin;
 #[path = "plugin_interactions.rs"]
 mod interactions;
 #[cfg(windows)]
@@ -289,6 +291,9 @@ struct Package {
 #[derive(Clone, Serialize, Deserialize)]
 struct Record {
     origin: PathBuf,
+    /// 内置插件由宿主内嵌包预置安装，重装和升级不走本地清单路径。
+    #[serde(default, skip_serializing_if = "is_false")]
+    builtin: bool,
     #[serde(default)]
     from_market: bool,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -1738,6 +1743,13 @@ impl LocalPlugins {
     fn path(&self, id: &str) -> PathBuf {
         self.dir.join(format!("local-{id}.json"))
     }
+    /// 追加一条插件面板可见的提示；多个来源用换行分隔。
+    fn push_notice(&mut self, message: &str) {
+        if !self.notice.is_empty() {
+            self.notice.push('\n');
+        }
+        self.notice.push_str(message);
+    }
     fn put(&mut self, id: &str, r: Record) -> Result<()> {
         if r.enabled && r.package.as_ref().is_some_and(|p| p.manifest.is_mail_view())
             && self.records.iter().any(|(other, record)| other != id && record.enabled
@@ -1952,6 +1964,7 @@ impl LocalPlugins {
         let id = pkg.manifest.id.clone();
         let mut record = Record {
             origin: path.clone(),
+            builtin: false,
             from_market: false,
             official_market: false,
             #[cfg(windows)]
@@ -1982,12 +1995,17 @@ impl LocalPlugins {
             if old.package.is_some() {
                 return Err(fail("此插件 ID 已安装"));
             }
-            if old.origin != path || old.from_market {
+            if !old.builtin && (old.origin != path || old.from_market) {
                 return Err(fail("保留数据属于原本地清单，请从原位置重装"));
             }
             record.storage = old.storage.clone();
             record.notice_history = old.notice_history.clone();
             record.values = old.values.clone();
+            // 内置插件重装后仍是内置：恢复默认授权，继续随本体升级。
+            if old.builtin {
+                record.builtin = true;
+                record.source_grant = builtin::default_grant(&id);
+            }
         } else if self.path(&id).exists() && !self.invalid.contains(&id) {
             return Err(fail("已有无法读取的插件记录"));
         }
@@ -1995,6 +2013,7 @@ impl LocalPlugins {
         record.package = Some(pkg);
         self.put(&id, record)?;
         self.invalid.remove(&id);
+        builtin::clear_removed(&self.dir, &id);
         Ok(())
     }
     fn installed(&self, id: &str) -> Result<Record> {
@@ -2265,6 +2284,7 @@ impl LocalPlugins {
             self.forget_appearance(id)?;
             fs::remove_file(self.path(id))?;
             self.records.remove(id);
+            builtin::mark_removed(&self.dir, id);
             if r.is_page_shortcuts() {
                 self.refresh_page_shortcuts();
             }

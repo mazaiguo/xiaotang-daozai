@@ -1,0 +1,25 @@
+{
+  "id": "herdr.alerts",
+  "name": "Herdr Agent 提醒",
+  "author": "localuser",
+  "version": "1.4.0",
+  "api": 1,
+  "runtime": "js",
+  "refreshSeconds": 60,
+  "entry": "main.js",
+  "cover": "cover.png",
+  "owner": "status",
+  "capabilities": ["settings", "status.page", "status.canvas", "island.pinned", "notice", "notice.body", "storage", "timer"],
+  "dataVersion": 1,
+  "permissions": { "source.read": "file" },
+  "settings": [],
+  "statusLayout": {
+    "components": [
+      { "type": "canvas" }
+    ],
+    "style": {
+      "accent": "#E05656",
+      "density": "compact"
+    }
+  }
+}
