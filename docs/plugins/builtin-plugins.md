@@ -6,7 +6,7 @@
 
 | 插件 | 归属 | 数据源 | 说明 |
 |---|---|---|---|
-| `herdr.alerts`（Herdr Agent 提醒） | status | 本机文件 `%LOCALAPPDATA%\herdr-daozai-bridge\status.json` | herdr 的 agent 状态独立页、岛面常驻彩色数字；agent 转入 blocked/done 时弹提醒，声明 `notice.body` 以正文推送 |
+| `herdr.alerts`（Herdr Agent 提醒） | status | 本机文件 `%LOCALAPPDATA%\herdr-daozai-bridge\status.json` | herdr 的 agent 状态独立页、岛面常驻彩色数字；agent 转入 blocked/done 时弹提醒，声明 `notice.body` 以正文推送——提醒到达时直接在岛下展开内容卡 |
 | `localuser.zhipu-quota`（智谱额度） | status | 本机回环 `http://127.0.0.1:3425/v1/magpie/quotas/cards` | 智谱 5 小时窗口剩余独立页与岛面常驻大字，读 magpie 本机缓存快照，不触发上游刷新 |
 
 ## 行为约定

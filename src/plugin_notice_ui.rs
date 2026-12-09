@@ -129,8 +129,17 @@ impl App {
                     let removed = self.plugin_notice_ui.unread.pop_back().unwrap();
                     self.clear_plugin_notice_alerts(Some(&removed.source), Some(&removed.id));
                 }
+                // 以正文推送的提醒到达时直接在岛下展开内容，不必再点「查看详情」，
+                // 也不再另发横幅；其余提醒照常走横幅队列。
+                let push_body = completion.push_body;
+                let source = completion.source.clone();
+                let id = completion.id.clone();
                 self.plugin_notice_ui.unread.push_front(completion);
-                self.enqueue_alert(alert, false);
+                if push_body {
+                    self.show_plugin_notice_detail(&source, &id);
+                } else {
+                    self.enqueue_alert(alert, false);
+                }
             }
             Event::StatusChanged { source, mut card } => {
                 if !self.settings.notification_preview {
@@ -612,7 +621,7 @@ mod tests {
     }
 
     #[test]
-    fn push_body_notices_keep_title_and_body_when_preview_is_disabled() {
+    fn push_body_notices_open_the_content_directly() {
         let _guard = crate::ui_tests::ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
         let ctx = egui::Context::default();
         let mut app = App::new(&ctx, Default::default());
@@ -622,16 +631,20 @@ mod tests {
         completion.push_body = true;
         completion.title = Some("需要你处理".into());
         app.receive_plugin_notice(Event::Completed(completion));
+        // 正文推送的提醒不进横幅队列，直接展开岛下的内容卡并显示标题和正文。
+        assert!(app.plugin_notice_detail_open());
+        assert!(app.plugin_notice_ui.unread.is_empty());
+        assert!(app.alerts.is_empty());
+        assert_eq!(app.plugin_notice_ui.detail.as_ref().unwrap().title.as_deref(), Some("需要你处理"));
+        assert_eq!(app.plugin_notice_ui.detail.as_ref().unwrap().markdown, "# 私有回复");
         app.tick_plugin_notices(&ctx, &Env::default());
-        assert_eq!(app.plugin_notice_ui.unread[0].title.as_deref(), Some("需要你处理"));
-        assert_eq!(app.plugin_notice_ui.unread[0].markdown, "# 私有回复");
+        assert_eq!(app.plugin_notice_ui.detail.as_ref().unwrap().markdown, "# 私有回复");
 
-        app.settings.notification_preview = true;
-        app.show_plugin_notice_detail("example.agent", "push-one");
-        assert_eq!(app.plugin_notice_ui.detail.as_ref().unwrap().markdown, "# 私有回复");
-        app.settings.notification_preview = false;
-        app.tick_plugin_notices(&ctx, &Env::default());
-        assert_eq!(app.plugin_notice_ui.detail.as_ref().unwrap().markdown, "# 私有回复");
+        // 普通提醒仍走横幅，预览关闭时内容隐藏。
+        app.receive_plugin_notice(completion("push-two"));
+        assert_eq!(app.plugin_notice_ui.unread.len(), 1);
+        assert!(app.plugin_notice_ui.unread[0].markdown.is_empty());
+        assert_eq!(app.alerts.len(), 1);
     }
 
     #[test]
