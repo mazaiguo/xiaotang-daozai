@@ -49,6 +49,8 @@ pub const BAR_W: f32 = 163.0; // 收起药丸宽
 pub const BAR_H: f32 = 30.0; // 收起药丸高
 pub(crate) const HUD_W: f32 = 260.0;
 pub(crate) const LYRIC_BAR_W: f32 = 300.0;
+/// 歌词上岛时两侧常驻与岛体边缘的余量，避免收起态的圆角裁到常驻内容。
+pub(crate) const LYRIC_FLANK_EDGE: f32 = 12.0;
 pub(crate) const HUD_TRACK_X: f32 = 48.0;
 pub(crate) const HUD_TRACK_W: f32 = 150.0;
 pub const BAR_W_MIN: f32 = 44.0; // 极简小条
@@ -861,6 +863,8 @@ pub struct App {
     pinned_was_animating: bool,
     #[cfg(feature="sdk-js")]
     pinned_horizontal_width: f32,
+    /// 歌词上岛的两侧常驻排布：(音乐组让位偏移, 额外宽度)，每帧在 frame() 里随常驻布局更新。
+    lyric_flank: Option<(f32, f32)>,
     pub opts: Options,
     pub settings: model::Settings,
     /// 由主程序应用原生截图保护后再保存。
@@ -1158,6 +1162,7 @@ impl App {
             pinned_was_animating: false,
             #[cfg(feature="sdk-js")]
             pinned_horizontal_width: WIN_W,
+            lyric_flank: None,
             opts,
             render_compat_running: settings.render_compat,
             settings,
@@ -2424,13 +2429,10 @@ impl App {
     pub(crate) fn pet_space(&self)->f32 {if self.pet_enabled(){44.0}else{0.0}}
     fn lyric_focus_space(&self)->f32 {if self.pomo.running{crate::focus_bar::LYRIC_WIDTH+10.0}else{0.0}}
     fn lyric_bar_width(&self)->f32 {LYRIC_BAR_W+if self.pet_enabled(){48.0}else{0.0}+self.lyric_focus_space()}
-    /// 歌词上岛时插件常驻分列音乐两侧占用的宽度；常驻不可见（展开、通知、极简、锁屏等）时为 0。
-    fn lyric_pin_space(&self)->f32 {
-        #[cfg(feature="sdk-js")]
-        return self.pinned_displays.iter().map(|display|display.width(156.0)+12.0).sum();
-        #[cfg(not(feature="sdk-js"))]
-        0.0
-    }
+    /// 歌词上岛时两侧常驻让音乐组离开岛心的偏移。
+    fn lyric_flank_shift(&self)->f32 {self.lyric_flank.map_or(0.0,|(shift,_)|shift)}
+    /// 歌词上岛时插件常驻分列音乐两侧占用的宽度。
+    fn lyric_pin_space(&self)->f32 {self.lyric_flank.map_or(0.0,|(_,extra)|extra)}
     fn notice_size(&self,a:&Alert)->(f32,f32) {
         if matches!(a.source, crate::extras::AlertSource::MailCode(..)) { return (270.0,60.0); }
         let (width,height)=if a.meeting.is_some(){(360.0,136.0)}else if a.source==crate::extras::AlertSource::Internal && a.title=="蓝牙设备"{(HUD_W,48.0)}else if a.is_hud(){(HUD_W,38.0)}else{(334.0,44.0)};
@@ -2717,14 +2719,16 @@ impl App {
             }).collect();
             layout.reorder(&order);
         }
+        // 歌词上岛时插件常驻不撤下：分列音乐内容两侧并让整段内容居中，弹簧照常过渡。
+        #[cfg(feature="sdk-js")]
+        let lyric_flank = (!self.side()&&self.island_lyrics_active()).then(||
+            layout.flank_pinned(self.lyric_bar_width()-self.lyric_focus_space(),LYRIC_FLANK_EDGE));
+        #[cfg(not(feature="sdk-js"))]
+        let lyric_flank: Option<(f32,f32)> = None;
+        self.lyric_flank = lyric_flank;
         if self.pet_enabled() {
             if let Some(a)=self.notice.as_ref().filter(|_|!self.compact_notices()&&!self.open){layout.x[bar::PET]=Some(22.0-(self.notice_size(a).0+self.pet_space())/2.0);}
-            else if self.island_lyrics_active() {layout.x[bar::PET]=Some(60.0-self.lyric_bar_width()/2.0);}
-        }
-        // 歌词上岛时插件常驻不撤下：分列音乐内容两侧，弹簧照常过渡。
-        #[cfg(feature="sdk-js")]
-        if !self.side()&&self.island_lyrics_active() {
-            layout.flank_pinned(self.lyric_bar_width()-self.lyric_focus_space());
+            else if self.island_lyrics_active() {layout.x[bar::PET]=Some(lyric_flank.map_or(0.0,|(shift,_)|shift)+60.0-self.lyric_bar_width()/2.0);}
         }
         let centered=!self.island_lyrics_active() && (self.notice.is_none() || self.open);
         self.resident.step(layout,dt,ctx.style().animation_time>0.0&&bar::animations_enabled(),centered);
@@ -4201,9 +4205,11 @@ impl App {
         if let Some(galley)=self.island_lyric_layout.clone().filter(|_|lyric_alpha>0.003) {
             let c=base.faded(lyric_alpha);
             let content_width=self.lyric_bar_width()-self.lyric_focus_space();
-            // 插件常驻分列两侧：岛宽先扣掉它们的占位，音乐组仍以岛心居中；展开时照旧向左滑出。
-            let width=self.w.pos.max(content_width+self.lyric_pin_space())-self.lyric_pin_space();
-            let left=local_cx-width/2.0;
+            // 插件常驻分列两侧：岛宽扣掉它们的占位，音乐组按排布偏移在岛内居中；展开时照旧向左滑出。
+            let pin_space=self.lyric_pin_space();
+            let shift=self.lyric_flank_shift();
+            let width=self.w.pos.max(content_width+pin_space)-pin_space;
+            let left=local_cx+shift-width/2.0;
             let center_y=BAR_H/2.0;
             if let Some((image,texture))=&self.music_artwork {
                 let [width,height]=image.size;

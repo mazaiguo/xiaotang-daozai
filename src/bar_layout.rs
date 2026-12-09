@@ -87,6 +87,39 @@ pub(crate) fn animations_enabled()->bool {
     #[cfg(not(windows))] {true}
 }
 
+/// 歌词上岛时插件常驻分列音乐两侧的排布参数。
+#[cfg(feature = "sdk-js")]
+pub(crate) struct Flank {
+    /// 每个常驻的中心（相对岛心），顺序与传入宽度一致。
+    pub positions: Vec<f32>,
+    /// 音乐组中心相对岛心的偏移：让「左列 + 音乐 + 右列」整段居中，左右列不等宽时音乐组向轻的一侧让位。
+    pub shift: f32,
+    /// 岛体在音乐组之外需要额外留出的宽度，含两侧边缘余量。
+    pub extra: f32,
+}
+
+/// `widths` 按显示顺序排列：偶数位排左列、奇数位排右列，列内从音乐组边缘向外、间隔 12。
+/// 空列不占位；音乐组向空列一侧让位，让「常驻 + 音乐组」整段在岛内居中，两侧各留 `edge` 余量。
+#[cfg(feature = "sdk-js")]
+pub(crate) fn flank(widths: &[f32], content_width: f32, edge: f32) -> Flank {
+    if widths.is_empty() { return Flank { positions: Vec::new(), shift: 0.0, extra: 0.0 }; }
+    let packed = |indices: &[usize]| -> f32 {
+        indices.iter().map(|&i| widths[i]).sum::<f32>() + 12.0 * indices.len().saturating_sub(1) as f32
+    };
+    let left: Vec<usize> = (0..widths.len()).step_by(2).collect();
+    let right: Vec<usize> = (1..widths.len()).step_by(2).collect();
+    let (w_l, w_r) = (packed(&left), packed(&right));
+    let column = |w: f32, count: usize| if count == 0 { 0.0 } else { 12.0 + w };
+    let (span_l, span_r) = (column(w_l, left.len()), column(w_r, right.len()));
+    let shift = (span_l - span_r) / 2.0;
+    let mut positions = vec![0.0; widths.len()];
+    let mut cursor = shift - content_width / 2.0 - 12.0;
+    for &i in &left { cursor -= widths[i] / 2.0; positions[i] = cursor; cursor -= widths[i] / 2.0 + 12.0; }
+    let mut cursor = shift + content_width / 2.0 + 12.0;
+    for &i in &right { cursor += widths[i] / 2.0; positions[i] = cursor; cursor += widths[i] / 2.0 + 12.0; }
+    Flank { positions, shift, extra: span_l + span_r + edge * 2.0 }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Layout {
     pub width: f32,
@@ -159,19 +192,18 @@ impl Layout {
         (WIDTHS.len() + self.quotas.saturating_sub(3))..self.x.len()
     }
     /// 歌词上岛时插件常驻分列音乐内容两侧：按当前排布次序（用户在「岛上显示」里拖出的顺序）
-    /// 奇偶交替分配左右，各自从音乐组边缘向外排。
+    /// 奇偶交替分配左右，各自从音乐组边缘向外排。返回（音乐组中心的让位偏移，岛体需为两侧常驻额外留出的宽度）；
+    /// 偏移让「左列 + 音乐 + 右列」整段在岛内居中，额外宽度含两侧边缘余量，常驻不会被岛体圆角裁到。
     #[cfg(feature = "sdk-js")]
-    pub(crate) fn flank_pinned(&mut self, content_width: f32) {
+    pub(crate) fn flank_pinned(&mut self, content_width: f32, edge: f32) -> (f32, f32) {
         let mut slots: Vec<usize> = self.pinned_slots()
             .filter(|&slot| self.x.get(slot).copied().flatten().is_some() && self.widths.get(slot).is_some_and(|&width| width > 0.0))
             .collect();
         slots.sort_by(|&a, &b| self.x[a].unwrap().total_cmp(&self.x[b].unwrap()));
-        let (mut left, mut right) = (-content_width / 2.0 - 12.0, content_width / 2.0 + 12.0);
-        for (index, slot) in slots.into_iter().enumerate() {
-            let width = self.widths[slot];
-            if index % 2 == 0 { self.x[slot] = Some(left - width / 2.0); left -= width + 12.0; }
-            else { self.x[slot] = Some(right + width / 2.0); right += width + 12.0; }
-        }
+        let widths: Vec<f32> = slots.iter().map(|&slot| self.widths[slot]).collect();
+        let flanked = flank(&widths, content_width, edge);
+        for (slot, position) in slots.into_iter().zip(flanked.positions) { self.x[slot] = Some(position); }
+        (flanked.shift, flanked.extra)
     }
     pub fn quota_slots(&self)->impl Iterator<Item=usize> { (0..self.quotas).map(quota_slot) }
     /// 把某个槽加宽 extra：其余槽对称让位并记入总宽。点数文字、时段时钟、天气温度共用。
@@ -291,22 +323,46 @@ mod tests {
     #[test]
     fn flanked_pins_split_both_sides_of_the_lyric_group_without_overlaps() {
         for widths in [vec![48.0, 72.0], vec![48.0, 72.0, 60.0], vec![24.0], vec![]] {
+            let (content, edge) = (348.0, 12.0);
             let mut layout = Layout::new(false, 0, true, false, false, false, false);
             layout.append_pinned(&widths, 800.0);
-            layout.flank_pinned(348.0);
-            let group = (-174.0, 174.0);
+            let (shift, extra) = layout.flank_pinned(content, edge);
+            // 额外宽度 = 每个非空列贴音乐组的间隔 + 列内间隔 + 两侧边缘余量。
+            let column = |slice: &[f32]| if slice.is_empty() { 0.0 }
+                else { 12.0 + slice.iter().sum::<f32>() + 12.0 * (slice.len() - 1) as f32 };
+            let left_widths: Vec<f32> = widths.iter().step_by(2).copied().collect();
+            let right_widths: Vec<f32> = widths.iter().skip(1).step_by(2).copied().collect();
+            let expected = column(&left_widths) + column(&right_widths)
+                + if widths.is_empty() { 0.0 } else { edge * 2.0 };
+            assert_eq!(extra, expected);
+            let half = (content + extra) / 2.0;
+            // append_pinned 从左到右排，与 flank_pinned 内部按位置排序的次序一致。
             let boxes: Vec<(f32, f32)> = layout.pinned_slots().map(|slot| {
                 let x = layout.x[slot].unwrap();
-                let half = layout.widths[slot] / 2.0;
-                (x - half, x + half)
+                let half_width = layout.widths[slot] / 2.0;
+                (x - half_width, x + half_width)
             }).collect();
             assert_eq!(boxes.len(), widths.len());
             let mut sides: [Vec<(f32, f32)>; 2] = [Vec::new(), Vec::new()];
             for (index, &both) in boxes.iter().enumerate() { sides[index % 2].push(both); }
+            let group = (shift - content / 2.0, shift + content / 2.0);
             for side in &mut sides {
                 side.sort_by(|a, b| a.0.total_cmp(&b.0));
                 for pair in side.windows(2) { assert!(pair[1].0 - pair[0].1 > 11.9, "同侧相邻常驻应保持间距：{pair:?}"); }
-                for &(lo, hi) in side.iter() { assert!(hi <= group.0 - 11.9 || lo >= group.1 + 11.9, "常驻不得压住音乐组：{lo}..{hi}"); }
+                for &(lo, hi) in side.iter() {
+                    assert!(hi <= group.0 - 11.9 || lo >= group.1 + 11.9, "常驻不得压住音乐组：{lo}..{hi}，音乐组 {group:?}");
+                    assert!(lo >= -half + edge - 0.01 && hi <= half - edge + 0.01,
+                        "常驻应完整留在岛内并避开圆角：{lo}..{hi}，岛半宽 {half}");
+                }
+            }
+            let (lo, hi) = (
+                boxes.iter().map(|b| b.0).chain([group.0]).fold(f32::INFINITY, f32::min),
+                boxes.iter().map(|b| b.1).chain([group.1]).fold(f32::NEG_INFINITY, f32::max),
+            );
+            assert!(((lo + hi) / 2.0).abs() < 0.01, "常驻加音乐组的整段应以岛心居中：{lo}..{hi}");
+            if !boxes.is_empty() {
+                assert!((lo - (-half + edge)).abs() < 0.01 && (hi - (half - edge)).abs() < 0.01,
+                    "整段两侧应恰好各留边缘余量：{lo}..{hi}，岛半宽 {half}");
             }
             assert_eq!((sides[0].len(), sides[1].len()), ((widths.len() + 1) / 2, widths.len() / 2),
                 "奇偶交替应让两侧数量只差一个");

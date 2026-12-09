@@ -407,6 +407,9 @@ function refresh() {{
     assert!(a.right()<=lyric.left(),"先装的插件应在左侧：{a:?} {lyric:?}");
     assert!(b.left()>=lyric.right(),"后装的插件应在右侧：{b:?} {lyric:?}");
     assert!(h.hit.width()>=crate::app::LYRIC_BAR_W+72.0,"岛体应加宽以容纳两侧常驻：{}",h.hit.width());
+    // 常驻与岛体边缘保持余量，不被收起态的圆角裁到。
+    assert!(a.left()-h.hit.left()>=10.0,"左侧常驻应与岛体边缘留出余量：{}",a.left()-h.hit.left());
+    assert!(h.hit.right()-b.right()>=10.0,"右侧常驻应与岛体边缘留出余量：{}",h.hit.right()-b.right());
     // 「岛上显示」里把 b 拖到最前：歌词态两侧跟着换边。
     h.app.settings.resident_order=vec![
         crate::bar_layout::ResidentItem::Plugin("test.lyric-pin-b".into()),
