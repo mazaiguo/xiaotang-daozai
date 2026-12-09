@@ -627,10 +627,10 @@ mod tests {
         let mut app = App::new(&ctx, Default::default());
         app.settings.notifications = true;
         app.settings.notification_preview = false;
-        let mut completion = notice("example.agent", "push-one");
-        completion.push_body = true;
-        completion.title = Some("需要你处理".into());
-        app.receive_plugin_notice(Event::Completed(completion));
+        let mut pushed = notice("example.agent", "push-one");
+        pushed.push_body = true;
+        pushed.title = Some("需要你处理".into());
+        app.receive_plugin_notice(Event::Completed(pushed));
         // 正文推送的提醒不进横幅队列，直接展开岛下的内容卡并显示标题和正文。
         assert!(app.plugin_notice_detail_open());
         assert!(app.plugin_notice_ui.unread.is_empty());
