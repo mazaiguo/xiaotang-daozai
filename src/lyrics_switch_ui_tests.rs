@@ -357,15 +357,16 @@ fn island_lyrics_keep_pinned_plugins_on_both_sides_of_the_music() {
     let mut h=H::new();
     let profile=crate::model::config_dir();
     let ids=["test.lyric-pin-a","test.lyric-pin-b"];
-    for id in ids {
+    for (index,id) in ids.iter().enumerate() {
         let package=profile.join(id);
         std::fs::create_dir_all(&package).unwrap();
         std::fs::write(package.join("cover.png"), include_bytes!("../spike/examples/payday/cover.png")).unwrap();
-        std::fs::write(package.join("main.js"), r#"
-function refresh() {
-    return {status:{state:"idle",label:"测试",summary:"测试"},
-        pinned:{text:"额度",value:"88",primary:{view:"today"}}};
-}"#).unwrap();
+        // a 和 b 输出不同的数值，便于在画面里区分各自落在哪一侧。
+        std::fs::write(package.join("main.js"), format!(r#"
+function refresh() {{
+    return {{status:{{state:"idle",label:"测试",summary:"测试"}},
+        pinned:{{text:"额度",value:"{value}",primary:{{view:"today"}}}}}};
+}}"#, value=if index==0 {"88"} else {"77"})).unwrap();
         std::fs::write(package.join("plugin.json"), serde_json::json!({
             "id":id,"name":id,"author":"验收","version":"1.0.0","api":1,
             "runtime":"js","entry":"main.js","cover":"cover.png","owner":"status",
@@ -382,22 +383,37 @@ function refresh() {
     let (release,_)=busy(&mut h);
     showing(&mut h,&song("QQMusic.exe","晴天","周杰伦",269.0),"[00:01]故事的小黄花\n[00:05]从出生那年就飘着");
     assert_eq!(h.app.island_lyric().map(|(_,line)|line),Some("从出生那年就飘着"));
-    let deadline=std::time::Instant::now()+std::time::Duration::from_secs(5);
-    while h.app.pinned_entry_rects.iter().filter(|(edge,_)|*edge==Dock::Top).count()<2 {
-        assert!(std::time::Instant::now()<deadline,"歌词上岛后插件常驻应继续显示");
-        h.frame(vec![]);
-        std::thread::yield_now();
-    }
-    for _ in 0..90 {h.frame(vec![]);}
-    let lyric=h.shapes.iter().find_map(|shape|match &shape.shape{
-        egui::Shape::Text(text) if text.galley.text()=="从出生那年就飘着"=>Some(text.visual_bounding_rect()),
-        _=>None,
-    }).expect("收起态应绘制岛上歌词");
-    let mut chips:Vec<_>=h.app.pinned_entry_rects.iter().filter(|(edge,_)|*edge==Dock::Top).map(|(_,rect)|*rect).collect();
-    chips.sort_by(|a,b|a.center().x.total_cmp(&b.center().x));
-    assert_eq!(chips.len(),2,"两个插件常驻都应上岛");
-    assert!(chips[0].right()<=lyric.left()-1.0,"左侧常驻不得压住歌词：{chips:?} {lyric:?}");
-    assert!(chips[1].left()>=lyric.right()+1.0,"右侧常驻不得压住歌词：{chips:?} {lyric:?}");
+    let settle=|h:&mut H| {
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(5);
+        while h.app.pinned_entry_rects.iter().filter(|(edge,_)|*edge==Dock::Top).count()<2 {
+            assert!(std::time::Instant::now()<deadline,"歌词上岛后插件常驻应继续显示");
+            h.frame(vec![]);
+            std::thread::yield_now();
+        }
+        for _ in 0..90 {h.frame(vec![]);}
+        let lyric=h.shapes.iter().find_map(|shape|match &shape.shape{
+            egui::Shape::Text(text) if text.galley.text()=="从出生那年就飘着"=>Some(text.visual_bounding_rect()),
+            _=>None,
+        }).expect("收起态应绘制岛上歌词");
+        let value_rect=|h:&H,value:&str| h.shapes.iter().find_map(|shape|match &shape.shape{
+            // 常驻胶囊把标题和数值画成一串文字，按包含的数值区分两个插件。
+            egui::Shape::Text(text) if text.galley.text().contains(value)=>Some(text.visual_bounding_rect()),
+            _=>None,
+        }).unwrap_or_else(||panic!("未绘制常驻数值 {value}"));
+        (lyric,value_rect(h,"88"),value_rect(h,"77"))
+    };
+    let (lyric,a,b)=settle(&mut h);
+    // 默认按常驻顺序：先装的 a 在左，b 在右。
+    assert!(a.right()<=lyric.left(),"先装的插件应在左侧：{a:?} {lyric:?}");
+    assert!(b.left()>=lyric.right(),"后装的插件应在右侧：{b:?} {lyric:?}");
     assert!(h.hit.width()>=crate::app::LYRIC_BAR_W+72.0,"岛体应加宽以容纳两侧常驻：{}",h.hit.width());
+    // 「岛上显示」里把 b 拖到最前：歌词态两侧跟着换边。
+    h.app.settings.resident_order=vec![
+        crate::bar_layout::ResidentItem::Plugin("test.lyric-pin-b".into()),
+        crate::bar_layout::ResidentItem::Plugin("test.lyric-pin-a".into()),
+    ];
+    let (lyric,a,b)=settle(&mut h);
+    assert!(b.right()<=lyric.left(),"排序靠前的插件应在左侧：{b:?} {lyric:?}");
+    assert!(a.left()>=lyric.right(),"排序靠后的插件应在右侧：{a:?} {lyric:?}");
     finish(&mut h,release);
 }

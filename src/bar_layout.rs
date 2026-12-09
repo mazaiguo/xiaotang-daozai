@@ -158,13 +158,17 @@ impl Layout {
     pub(crate) fn pinned_slots(&self) -> std::ops::Range<usize> {
         (WIDTHS.len() + self.quotas.saturating_sub(3))..self.x.len()
     }
-    /// 歌词上岛时插件常驻分列音乐内容两侧：按常驻顺序奇偶交替分配左右，各自从音乐组边缘向外排。
+    /// 歌词上岛时插件常驻分列音乐内容两侧：按当前排布次序（用户在「岛上显示」里拖出的顺序）
+    /// 奇偶交替分配左右，各自从音乐组边缘向外排。
     #[cfg(feature = "sdk-js")]
     pub(crate) fn flank_pinned(&mut self, content_width: f32) {
+        let mut slots: Vec<usize> = self.pinned_slots()
+            .filter(|&slot| self.x.get(slot).copied().flatten().is_some() && self.widths.get(slot).is_some_and(|&width| width > 0.0))
+            .collect();
+        slots.sort_by(|&a, &b| self.x[a].unwrap().total_cmp(&self.x[b].unwrap()));
         let (mut left, mut right) = (-content_width / 2.0 - 12.0, content_width / 2.0 + 12.0);
-        for (index, slot) in self.pinned_slots().enumerate() {
-            let (Some(_), Some(&width)) = (self.x.get(slot).copied().flatten(), self.widths.get(slot)) else { continue };
-            if width <= 0.0 { continue; }
+        for (index, slot) in slots.into_iter().enumerate() {
+            let width = self.widths[slot];
             if index % 2 == 0 { self.x[slot] = Some(left - width / 2.0); left -= width + 12.0; }
             else { self.x[slot] = Some(right + width / 2.0); right += width + 12.0; }
         }
