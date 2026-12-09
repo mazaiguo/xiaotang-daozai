@@ -2423,6 +2423,13 @@ impl App {
     pub(crate) fn pet_space(&self)->f32 {if self.pet_enabled(){44.0}else{0.0}}
     fn lyric_focus_space(&self)->f32 {if self.pomo.running{crate::focus_bar::LYRIC_WIDTH+10.0}else{0.0}}
     fn lyric_bar_width(&self)->f32 {LYRIC_BAR_W+if self.pet_enabled(){48.0}else{0.0}+self.lyric_focus_space()}
+    /// 歌词上岛时插件常驻分列音乐两侧占用的宽度；常驻不可见（展开、通知、极简、锁屏等）时为 0。
+    fn lyric_pin_space(&self)->f32 {
+        #[cfg(feature="sdk-js")]
+        return self.pinned_displays.iter().map(|display|display.width(156.0)+12.0).sum();
+        #[cfg(not(feature="sdk-js"))]
+        0.0
+    }
     fn notice_size(&self,a:&Alert)->(f32,f32) {
         if matches!(a.source, crate::extras::AlertSource::MailCode(..)) { return (270.0,60.0); }
         let (width,height)=if a.meeting.is_some(){(360.0,136.0)}else if a.source==crate::extras::AlertSource::Internal && a.title=="蓝牙设备"{(HUD_W,48.0)}else if a.is_hud(){(HUD_W,38.0)}else{(334.0,44.0)};
@@ -2449,7 +2456,7 @@ impl App {
             return self.side_base_size(self.effective_minimal()&&self.notification_bell().is_none());
         }
         if self.island_lyrics_active() {
-            (self.lyric_bar_width(),BAR_H)
+            (self.lyric_bar_width()+self.lyric_pin_space(),BAR_H)
         } else if self.effective_minimal()&&self.notification_bell().is_none() {
             (BAR_W_MIN, BAR_H_MIN)
         } else {
@@ -2712,6 +2719,11 @@ impl App {
         if self.pet_enabled() {
             if let Some(a)=self.notice.as_ref().filter(|_|!self.compact_notices()&&!self.open){layout.x[bar::PET]=Some(22.0-(self.notice_size(a).0+self.pet_space())/2.0);}
             else if self.island_lyrics_active() {layout.x[bar::PET]=Some(60.0-self.lyric_bar_width()/2.0);}
+        }
+        // 歌词上岛时插件常驻不撤下：分列音乐内容两侧，弹簧照常过渡。
+        #[cfg(feature="sdk-js")]
+        if !self.side()&&self.island_lyrics_active() {
+            layout.flank_pinned(self.lyric_bar_width()-self.lyric_focus_space());
         }
         let centered=!self.island_lyrics_active() && (self.notice.is_none() || self.open);
         self.resident.step(layout,dt,ctx.style().animation_time>0.0&&bar::animations_enabled(),centered);
@@ -4188,7 +4200,8 @@ impl App {
         if let Some(galley)=self.island_lyric_layout.clone().filter(|_|lyric_alpha>0.003) {
             let c=base.faded(lyric_alpha);
             let content_width=self.lyric_bar_width()-self.lyric_focus_space();
-            let width=self.w.pos.max(content_width);
+            // 插件常驻分列两侧：岛宽先扣掉它们的占位，音乐组仍以岛心居中；展开时照旧向左滑出。
+            let width=self.w.pos.max(content_width+self.lyric_pin_space())-self.lyric_pin_space();
             let left=local_cx-width/2.0;
             let center_y=BAR_H/2.0;
             if let Some((image,texture))=&self.music_artwork {
@@ -4224,10 +4237,15 @@ impl App {
             paint::playback_bars(&c,left+content_width-21.0,center_y,self.t,self.media.playing,theme::WHITE);
             if self.pomo.running {
                 let alpha=smoothstep(0.88,1.0,(width-content_width)/self.lyric_focus_space());
-                crate::focus_bar::draw(&c.faded(alpha),left+width-14.0-crate::focus_bar::LYRIC_WIDTH/2.0,center_y,self.t,&self.pomo,self.phase_secs(self.pomo.phase),true);
+                crate::focus_bar::draw(&c.faded(alpha),left+content_width+self.lyric_focus_space()-14.0-crate::focus_bar::LYRIC_WIDTH/2.0,center_y,self.t,&self.pomo,self.phase_secs(self.pomo.phase),true);
             }
         }
-        if lyric_alpha>=0.997 {return;}
+        if lyric_alpha>=0.997 {
+            // 完全收起且歌词上岛：其余常驻隐藏，插件常驻按布局分列音乐两侧。
+            #[cfg(feature="sdk-js")]
+            {let layout=self.resident.current();self.draw_pinned_chips(base,&layout,local_cx);}
+            return;
+        }
         let header=base.faded(1.0-lyric_alpha);
         let base=&header;
         let m = anim::ease_in_out(smoothstep(0.0, 0.85, p));
@@ -4344,34 +4362,38 @@ impl App {
             self.draw_wireless_bar(&c,local_cx,&layout);
             if let Some(x)=layout.x[bar::WEATHER] { self.draw_pill_weather(&c,local_cx+x,&layout); }
             #[cfg(feature="sdk-js")]
-            {
-                let theme = self.pinned_canvas_theme();
-                let mut clicked = None;
-                for (index, (slot, display)) in layout.pinned_slots().zip(&self.pinned_displays).enumerate() {
-                    if let Some(x) = layout.x[slot] {
-                        let x = local_cx + x;
-                        let width = layout.widths[slot];
-                        if c.live && c.rect(x - width / 2.0, 4.0, width, 22.0).intersect(c.painter.clip_rect()).is_positive() {
-                            self.visible_plugin_pins.push(index);
-                        }
-                        if let Some(rect) = display.entry_rect(&c, x, 15.0, width, false) {
-                            self.pinned_entry_rects.push((self.dock(),rect));
-                        }
-                        let (click, repaint_after, animating) =
-                            display.draw(&c, x, 15.0, width, false, theme);
-                        self.pinned_frame.include(repaint_after, animating);
-                        if let Some(primary) = click {
-                            clicked = Some((display.plugin.clone(),primary));
-                        }
-                    }
-                }
-                if let Some((id,primary)) = clicked {
-                    self.click_pinned(base.ui.ctx(),&id,primary);
-                }
-            }
+            self.draw_pinned_chips(&c,&layout,local_cx);
         }
         if self.pomo.running && compact_alpha>0.004 {
             crate::focus_bar::draw(&base.faded(compact_alpha),local_cx+layout.x[bar::FOCUS].unwrap(),15.0,self.t,&self.pomo,self.phase_secs(self.pomo.phase),false);
+        }
+    }
+
+    /// 岛上插件常驻：按布局槽位绘制在 x 处；歌词上岛时的两侧位置同样由布局给出。
+    #[cfg(feature="sdk-js")]
+    fn draw_pinned_chips(&mut self, c: &Card, layout: &bar::Layout, local_cx: f32) {
+        let theme = self.pinned_canvas_theme();
+        let mut clicked = None;
+        for (index, (slot, display)) in layout.pinned_slots().zip(&self.pinned_displays).enumerate() {
+            if let Some(x) = layout.x[slot] {
+                let x = local_cx + x;
+                let width = layout.widths[slot];
+                if c.live && c.rect(x - width / 2.0, 4.0, width, 22.0).intersect(c.painter.clip_rect()).is_positive() {
+                    self.visible_plugin_pins.push(index);
+                }
+                if let Some(rect) = display.entry_rect(c, x, 15.0, width, false) {
+                    self.pinned_entry_rects.push((self.dock(),rect));
+                }
+                let (click, repaint_after, animating) =
+                    display.draw(c, x, 15.0, width, false, theme);
+                self.pinned_frame.include(repaint_after, animating);
+                if let Some(primary) = click {
+                    clicked = Some((display.plugin.clone(),primary));
+                }
+            }
+        }
+        if let Some((id,primary)) = clicked {
+            self.click_pinned(c.ui.ctx(),&id,primary);
         }
     }
 
@@ -4379,8 +4401,9 @@ impl App {
     fn plugin_pins_suppressed(&self, env: &Env) -> bool {
         #[cfg(windows)]
         if self.plugin_notice_detail_open() { return true; }
+        // 岛上歌词不再撤下插件常驻：它们分列音乐两侧继续显示。
         self.effective_minimal() || self.notice.is_some() || self.hud_alpha > 0.003
-            || self.island_lyrics_active() || env.fullscreen_hidden || env.screen_locked
+            || env.fullscreen_hidden || env.screen_locked
     }
 
     #[cfg(feature="sdk-js")]

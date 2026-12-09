@@ -347,3 +347,57 @@ fn composable_lyrics_style_draws_timed_segments_and_independent_static_surface()
     h.frame(vec![]);
     assert!(!static_appearance(&h));
 }
+
+/// 歌词上岛时插件常驻不撤下：两个插件常驻分别落在音乐内容的左右两侧，岛体为此加宽。
+#[cfg(feature="sdk-js")]
+#[test]
+fn island_lyrics_keep_pinned_plugins_on_both_sides_of_the_music() {
+    use crate::model::Dock;
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=H::new();
+    let profile=crate::model::config_dir();
+    let ids=["test.lyric-pin-a","test.lyric-pin-b"];
+    for id in ids {
+        let package=profile.join(id);
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::write(package.join("cover.png"), include_bytes!("../spike/examples/payday/cover.png")).unwrap();
+        std::fs::write(package.join("main.js"), r#"
+function refresh() {
+    return {status:{state:"idle",label:"测试",summary:"测试"},
+        pinned:{text:"额度",value:"88",primary:{view:"today"}}};
+}"#).unwrap();
+        std::fs::write(package.join("plugin.json"), serde_json::json!({
+            "id":id,"name":id,"author":"验收","version":"1.0.0","api":1,
+            "runtime":"js","entry":"main.js","cover":"cover.png","owner":"status",
+            "capabilities":["status.page","island.pinned"],"dataVersion":1,
+            "permissions":{},"settings":[]
+        }).to_string()).unwrap();
+        h.app.plugins.install(&package.join("plugin.json")).unwrap();
+        h.app.plugins.enable(id, true).unwrap();
+    }
+    let records=profile.join("local-plugins");
+    std::fs::write(records.join("island-pinned.json"), serde_json::json!(ids).to_string()).unwrap();
+    h.app.plugins=crate::sdk_spike::local::LocalPlugins::open(records);
+    lyrics_on(&mut h);
+    let (release,_)=busy(&mut h);
+    showing(&mut h,&song("QQMusic.exe","晴天","周杰伦",269.0),"[00:01]故事的小黄花\n[00:05]从出生那年就飘着");
+    assert_eq!(h.app.island_lyric().map(|(_,line)|line),Some("从出生那年就飘着"));
+    let deadline=std::time::Instant::now()+std::time::Duration::from_secs(5);
+    while h.app.pinned_entry_rects.iter().filter(|(edge,_)|*edge==Dock::Top).count()<2 {
+        assert!(std::time::Instant::now()<deadline,"歌词上岛后插件常驻应继续显示");
+        h.frame(vec![]);
+        std::thread::yield_now();
+    }
+    for _ in 0..90 {h.frame(vec![]);}
+    let lyric=h.shapes.iter().find_map(|shape|match &shape.shape{
+        egui::Shape::Text(text) if text.galley.text()=="从出生那年就飘着"=>Some(text.visual_bounding_rect()),
+        _=>None,
+    }).expect("收起态应绘制岛上歌词");
+    let mut chips:Vec<_>=h.app.pinned_entry_rects.iter().filter(|(edge,_)|*edge==Dock::Top).map(|(_,rect)|*rect).collect();
+    chips.sort_by(|a,b|a.center().x.total_cmp(&b.center().x));
+    assert_eq!(chips.len(),2,"两个插件常驻都应上岛");
+    assert!(chips[0].right()<=lyric.left()-1.0,"左侧常驻不得压住歌词：{chips:?} {lyric:?}");
+    assert!(chips[1].left()>=lyric.right()+1.0,"右侧常驻不得压住歌词：{chips:?} {lyric:?}");
+    assert!(h.hit.width()>=crate::app::LYRIC_BAR_W+72.0,"岛体应加宽以容纳两侧常驻：{}",h.hit.width());
+    finish(&mut h,release);
+}

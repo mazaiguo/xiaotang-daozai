@@ -158,6 +158,17 @@ impl Layout {
     pub(crate) fn pinned_slots(&self) -> std::ops::Range<usize> {
         (WIDTHS.len() + self.quotas.saturating_sub(3))..self.x.len()
     }
+    /// 歌词上岛时插件常驻分列音乐内容两侧：按常驻顺序奇偶交替分配左右，各自从音乐组边缘向外排。
+    #[cfg(feature = "sdk-js")]
+    pub(crate) fn flank_pinned(&mut self, content_width: f32) {
+        let (mut left, mut right) = (-content_width / 2.0 - 12.0, content_width / 2.0 + 12.0);
+        for (index, slot) in self.pinned_slots().enumerate() {
+            let (Some(_), Some(&width)) = (self.x.get(slot).copied().flatten(), self.widths.get(slot)) else { continue };
+            if width <= 0.0 { continue; }
+            if index % 2 == 0 { self.x[slot] = Some(left - width / 2.0); left -= width + 12.0; }
+            else { self.x[slot] = Some(right + width / 2.0); right += width + 12.0; }
+        }
+    }
     pub fn quota_slots(&self)->impl Iterator<Item=usize> { (0..self.quotas).map(quota_slot) }
     /// 把某个槽加宽 extra：其余槽对称让位并记入总宽。点数文字、时段时钟、天气温度共用。
     pub fn widen(&mut self,slot:usize,extra:f32){
@@ -270,6 +281,32 @@ mod tests {
         }).collect();
         assert!(boxes.windows(2).all(|slots| slots[1].0 - slots[0].1 > 11.9));
         assert!(layout.quota_slots().all(|slot| !slots.contains(&slot)));
+    }
+
+    #[cfg(feature = "sdk-js")]
+    #[test]
+    fn flanked_pins_split_both_sides_of_the_lyric_group_without_overlaps() {
+        for widths in [vec![48.0, 72.0], vec![48.0, 72.0, 60.0], vec![24.0], vec![]] {
+            let mut layout = Layout::new(false, 0, true, false, false, false, false);
+            layout.append_pinned(&widths, 800.0);
+            layout.flank_pinned(348.0);
+            let group = (-174.0, 174.0);
+            let boxes: Vec<(f32, f32)> = layout.pinned_slots().map(|slot| {
+                let x = layout.x[slot].unwrap();
+                let half = layout.widths[slot] / 2.0;
+                (x - half, x + half)
+            }).collect();
+            assert_eq!(boxes.len(), widths.len());
+            let mut sides: [Vec<(f32, f32)>; 2] = [Vec::new(), Vec::new()];
+            for (index, &both) in boxes.iter().enumerate() { sides[index % 2].push(both); }
+            for side in &mut sides {
+                side.sort_by(|a, b| a.0.total_cmp(&b.0));
+                for pair in side.windows(2) { assert!(pair[1].0 - pair[0].1 > 11.9, "同侧相邻常驻应保持间距：{pair:?}"); }
+                for &(lo, hi) in side.iter() { assert!(hi <= group.0 - 11.9 || lo >= group.1 + 11.9, "常驻不得压住音乐组：{lo}..{hi}"); }
+            }
+            assert_eq!((sides[0].len(), sides[1].len()), ((widths.len() + 1) / 2, widths.len() / 2),
+                "奇偶交替应让两侧数量只差一个");
+        }
     }
 
     #[test]
