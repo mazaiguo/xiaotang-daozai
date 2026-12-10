@@ -121,7 +121,7 @@ fn health_notice_body_and_lyrics_badge_confirm_without_recording_water(){
             h.media=crate::smtc::NowPlaying{source:"cloudmusic.exe".into(),title:"测试歌曲".into(),artist:"歌手".into(),playing:true,duration:200.0,..Default::default()};
         }
         h.app.alert("喝水时间到了","喝点水吧",2,false);for _ in 0..60{h.frame(vec![]);}
-        if lyrics{h.click_notice_badge();}else{h.click_text("喝水时间到了");}
+        if lyrics{h.click_notice_badge();}else{h.click_text("知道了");}
         assert!(!h.app.health_pending[0] && h.app.notice.is_none());
         assert_eq!(h.app.water.drunk_ml,0);
         assert!((h.app.last_reminder-h.t).abs()<0.1);
@@ -144,6 +144,44 @@ fn health_notices_float_below_the_island_without_resizing_it(){
     assert!(title.top()>=crate::app::BAR_H+6.0,"提醒卡片应出现在岛体下方，而不是替换岛体内容");
     h.click_text("知道了");
     assert!(h.app.notice.is_none() && !h.app.health_pending[0],"岛下卡片的确认按钮照常工作");
+}
+
+#[test]
+fn health_cards_stay_below_the_island_until_manually_closed(){
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();
+    for _ in 0..30{h.frame(vec![]);}
+    h.app.alert("喝水时间到了","喝点水吧",2,false);
+    for _ in 0..60{h.frame(vec![]);}
+    // 横幅时长（8 秒）过去后，岛下卡片仍在，不随横幅自行关闭。
+    for _ in 0..520{h.frame(vec![]);}
+    assert!(h.app.notice.is_none(),"横幅照常到期出队");
+    assert_eq!(h.app.health_card_kind(),Some(crate::extras::HealthReminder::Water),"岛下卡片不随横幅时长自行消失");
+    assert!(h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t)if t.galley.text()=="喝水时间到了"&&t.opacity_factor>0.9)),"卡片仍显示在岛下");
+    // 点卡片本身或其他地方都不收起，必须点按钮或右上角「✕」。
+    h.click_text("喝水时间到了");
+    assert_eq!(h.app.health_card_kind(),Some(crate::extras::HealthReminder::Water),"点击卡片文字不收起卡片");
+    let close=h.ctx.read_response(egui::Id::new(("card",true,"health-card-close"))).expect("卡片右上角必须有关闭按钮").rect;
+    h.hover(close.center(),0.5);h.click(close.center());
+    assert!(h.app.health_card_kind().is_none(),"「✕」人工关闭收起卡片");
+    assert!(h.app.health_pending[0],"关闭不等于确认，待处理仍保留");
+    assert!(badge(&h,"water").width()>10.0,"关闭后岛面常驻入口保留");
+}
+
+#[test]
+fn queued_health_cards_show_one_by_one_after_each_is_handled(){
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();
+    for _ in 0..30{h.frame(vec![]);}
+    h.app.alert("喝水时间到了","喝点水吧",2,false);
+    h.app.alert(crate::app::SIT_TITLE,"起来走走",2,false);
+    for _ in 0..60{h.frame(vec![]);}
+    assert_eq!(h.app.health_card_kind(),Some(crate::extras::HealthReminder::Water),"同时到点先显示先到的提醒");
+    h.click_text("知道了");
+    assert_eq!(h.app.health_card_kind(),Some(crate::extras::HealthReminder::Sit),"处理完一张接着显示下一张");
+    assert!(!h.app.health_pending[0]&&h.app.health_pending[1],"只确认了喝水");
+    for _ in 0..30{h.frame(vec![]);}
+    h.click_text("起身了");
+    assert!(h.app.health_card_kind().is_none());
+    assert_eq!(h.app.health_pending,[false,false]);
 }
 
 #[test]
@@ -189,6 +227,7 @@ fn health_entering_fullscreen_clears_active_and_queued_popups_only(){
     let health=|alert:&crate::extras::Alert|alert.health().is_some();
     assert!(!h.app.notice.as_ref().is_some_and(health) && !h.app.hud_notice.as_ref().is_some_and(health),"全屏隐藏时清除正在显示的健康横幅");
     assert!(!h.app.alerts.iter().any(health),"健康提醒不能留在弹窗队列里等退出后重播");
+    assert!(h.app.health_cards.is_empty(),"全屏隐藏同样收起岛下常驻卡片");
     assert!(!h.cmds.iter().any(|cmd|matches!(cmd,crate::app::Cmd::Notify(title,..)if title=="喝水时间到了" || title==crate::app::SIT_TITLE)),"尚未发出的健康系统通知也要抑制");
     assert!(h.cmds.iter().any(|cmd|matches!(cmd,crate::app::Cmd::Notify(title,..)if title=="待办到时间了")),"其他类型提醒沿用原有逻辑");
     assert_eq!(h.app.health_pending,[true,true]);

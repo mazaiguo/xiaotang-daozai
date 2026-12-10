@@ -1034,6 +1034,10 @@ pub struct App {
     pub(crate) notice: Option<Alert>,
     pub(crate) hud_notice: Option<Alert>,
     hud_alpha: f32,
+    /// 喝水/起身提醒在岛下弹出的常驻卡片：不随横幅时长消失，等人工确认或关闭。
+    pub(crate) health_cards: std::collections::VecDeque<Alert>,
+    /// 岛下当前显示的卡片与其开始显示的时刻（换卡时重新做下滑淡入）。
+    pub(crate) health_card_revealed: Option<(HealthReminder, f64)>,
     notice_width: Spring,
     notice_details: bool,
     pub pending_messengers:Vec<Unread>,
@@ -1275,7 +1279,7 @@ impl App {
             mouse_passthrough_enabled: false,
             forced_open_until:0.0, settings_open:false, settings_window:std::sync::Arc::new(std::sync::Mutex::new(crate::settings_window::State::load())), displays:Vec::new(), browser_at_top:false, browser_minimal_active:false, glass_tint:0.0, fluid:Default::default(), fluid_origin:Pos2::ZERO, fluid_art:None, fluid_title:String::new(), screen:None, horizontal_width:WIN_W, settings_focus_requested:false, settings_tab:0, settings_category:0, messenger_statuses:Default::default(), notification_apps:model::NotificationApps::load(), subpage:None, task_dialog:None,
             listener_status: crate::tr!("尚未连接", "Not connected").into(),
-            notification_bell_until: 0.0, notification_bell_at: -10.0, notice: None, hud_notice: None, hud_alpha: 0.0, notice_width:Spring::new(0.0,CLOSE.0,CLOSE.1), notice_details:false, pending_messengers:Vec::new(), messenger_scroll:0.0, alerts: Default::default(), history: Default::default(), pending: vec![],
+            notification_bell_until: 0.0, notification_bell_at: -10.0, notice: None, hud_notice: None, hud_alpha: 0.0, health_cards: Default::default(), health_card_revealed: None, notice_width:Spring::new(0.0,CLOSE.0,CLOSE.1), notice_details:false, pending_messengers:Vec::new(), messenger_scroll:0.0, alerts: Default::default(), history: Default::default(), pending: vec![],
             #[cfg(windows)]
             plugin_notice_ui: Default::default(),
             #[cfg(windows)]
@@ -3192,9 +3196,7 @@ impl App {
                 keep_colors.push((from,crate::skin_paint::shape_count(&ctx,layer)));
                 below_detail_rect=Some(rect);
                 self.draw_plugin_notice_detail(&Card::new(ui,rect.min,rect),&mut cmds);
-                if ctx.input(|i|i.pointer.any_pressed()&&i.pointer.interact_pos().is_some_and(|p|!rect.contains(p)&&!panel.contains(p))){
-                    self.close_plugin_notice_detail();
-                }
+                // 内容卡只能人工关闭：点右上角「✕」或按 Esc，点其他窗口不再自动收起。
             }
         } else if reveal > 0.004 && !banner && !restoring_lyrics {
             let c = base.shifted(0.0, (1.0 - reveal) * -5.0).faded(reveal);
@@ -3214,32 +3216,38 @@ impl App {
             } else {origin};
             self.toast_layer(&Card::new(ui,toast_origin,win),if bottom {-36.0}else{h+8.0})
         }else{None};
-        // 健康提醒（喝水/起身）浮在岛下：岛体保持常驻条原状，卡片随出现下滑淡入、随到期淡出。
+        // 健康提醒（喝水/起身）浮在岛下：卡片常驻，直到人工确认或关闭，出现时下滑淡入。
         let mut below_health_rect:Option<Rect>=None;
-        if !self.open && !self.compact_notices() && !side {
-            if let Some(a)=self.hud_notice.clone().filter(|a|a.health().is_some()) {
-                let e=(self.t-a.at) as f32;
-                let (cw,ch)=self.notice_size(&a);
-                let mut rect=self.below_island_rect(win,panel,cw,ch);
-                let alpha=self.hud_alpha*smoothstep(0.05,0.30,e);
-                if alpha>0.003 {
-                    let rise=(1.0-anim::ease_out_cubic((e/0.3).min(1.0)))*8.0;
-                    let dy=if bottom {rise}else{-rise};
-                    rect=rect.translate(Vec2::new(0.0,dy));
-                    let interactive=alpha>=0.85;
-                    let from=crate::skin_paint::shape_count(&ctx,layer);
-                    shape::shadow(&painter,rect,0.0,0.0,14.0,0.5*shadow_k*alpha);
-                    painter.rect_filled(rect,14.0,paint::alpha(self.island_overlay_fill(),alpha));
-                    if glass_skin {
-                        painter.rect_stroke(rect,14.0,egui::Stroke::new(1.0_f32,paint::alpha(self.glass_rim(),alpha)),egui::StrokeKind::Inside);
-                    }
-                    keep_colors.push((from,crate::skin_paint::shape_count(&ctx,layer)));
-                    let c=Card::new(ui,rect.min,rect.intersect(ui.max_rect())).faded(alpha);
-                    let c=if interactive {c}else{c.ghost()};
-                    self.draw_notice(&c,rect,&a,&mut cmds);
-                    if interactive {top_bar_notice=Some(rect.intersect(ui.max_rect()));}
-                    below_health_rect=Some(rect);
+        if let Some(kind)=self.health_card_kind() {
+            let a=self.health_cards.front().cloned().unwrap();
+            if self.health_card_revealed.as_ref().is_none_or(|(shown,_)|*shown!=kind) {
+                self.health_card_revealed=Some((kind,self.t));
+            }
+            let e=(self.t-self.health_card_revealed.map_or(a.at,|(_,at)|at)) as f32;
+            let mut rect=self.below_island_rect(win,panel,crate::extras::HEALTH_CARD_W,crate::extras::HEALTH_CARD_H);
+            // 内容卡也浮在岛下时，健康卡错开到它下面，两张卡叠放不互相遮挡。
+            if let Some(detail)=below_detail_rect {
+                let gap=detail.height()+6.0;
+                rect=rect.translate(Vec2::new(0.0,if bottom {-gap}else{gap}));
+            }
+            let alpha=smoothstep(0.05,0.30,e);
+            if alpha>0.003 {
+                let rise=(1.0-anim::ease_out_cubic((e/0.3).min(1.0)))*8.0;
+                let dy=if bottom {rise}else{-rise};
+                rect=rect.translate(Vec2::new(0.0,dy));
+                let interactive=alpha>=0.85;
+                let from=crate::skin_paint::shape_count(&ctx,layer);
+                shape::shadow(&painter,rect,0.0,0.0,14.0,0.5*shadow_k*alpha);
+                painter.rect_filled(rect,14.0,paint::alpha(self.island_overlay_fill(),alpha));
+                if glass_skin {
+                    painter.rect_stroke(rect,14.0,egui::Stroke::new(1.0_f32,paint::alpha(self.glass_rim(),alpha)),egui::StrokeKind::Inside);
                 }
+                keep_colors.push((from,crate::skin_paint::shape_count(&ctx,layer)));
+                let c=Card::new(ui,rect.min,rect.intersect(ui.max_rect())).faded(alpha);
+                let c=if interactive {c}else{c.ghost()};
+                self.draw_health_card(&c,&a,kind);
+                if interactive {top_bar_notice=Some(rect.intersect(ui.max_rect()));}
+                below_health_rect=Some(rect);
             }
         }
         if !plugin_notice_detail && (self.adding||self.editing.is_some()) && reveal > 0.9 && self.page == 4 && self.page_e() > 0.25 {

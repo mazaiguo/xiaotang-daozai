@@ -6,6 +6,10 @@ use crate::theme::{self, size, W};
 use eframe::egui::{self, Color32, Rect};
 use std::borrow::Cow;
 
+/// 岛下健康提醒卡的尺寸。
+pub(crate) const HEALTH_CARD_W: f32 = 360.0;
+pub(crate) const HEALTH_CARD_H: f32 = 100.0;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AlertSource {
     Internal,
@@ -359,8 +363,21 @@ impl App {
         crate::model::save_health_pending(self.health_pending);
         match kind {HealthReminder::Water=>self.last_reminder=self.t,HealthReminder::Sit=>self.sit_start=self.t}
         self.alerts.retain(|a|a.health()!=Some(kind));
+        self.health_cards.retain(|card|card.health()!=Some(kind));
         if self.notice.as_ref().is_some_and(|a|a.health()==Some(kind)){self.notice=None;}
         if self.hud_notice.as_ref().is_some_and(|a|a.health()==Some(kind)){self.hud_notice=None;}
+    }
+    /// 手动关闭岛下常驻的健康提醒卡：只收起卡片，不确认提醒，岛面常驻入口继续保留待处理。
+    pub(crate) fn dismiss_health_card(&mut self) {
+        let Some(kind)=self.health_cards.pop_front().and_then(|card|card.health()) else {return;};
+        self.alerts.retain(|a|a.health()!=Some(kind));
+        if self.notice.as_ref().is_some_and(|a|a.health()==Some(kind)){self.notice=None;}
+        if self.hud_notice.as_ref().is_some_and(|a|a.health()==Some(kind)){self.hud_notice=None;}
+    }
+    /// 当前浮在岛下等待人工处理的健康提醒；展开、侧停、歌词上岛或全屏时不显示。
+    pub(crate) fn health_card_kind(&self)->Option<HealthReminder> {
+        if !self.settings.notifications||self.fullscreen_hidden||self.side()||self.open||self.compact_notices(){return None;}
+        self.health_cards.front().and_then(|card|card.health())
     }
     pub(crate) fn phase_secs(&self, phase: Phase) -> f32 {
         (match phase {
@@ -501,6 +518,11 @@ impl App {
         }
         self.history.truncate(50);
         if self.fullscreen_hidden && a.health().is_some(){return;}
+        // 健康提醒浮到岛下后作为常驻卡片：直到人工确认或关闭才收起，不再随横幅时长自行消失。
+        if let Some(kind)=a.health() {
+            self.health_cards.retain(|card|card.health()!=Some(kind));
+            self.health_cards.push_back(a.clone());
+        }
         if self.settings.notifications {
             const MAX_PENDING_ALERTS: usize = 8;
             #[cfg(windows)]
@@ -555,6 +577,7 @@ impl App {
             || page==crate::app::MAIL_PAGE&&mail_invitation(title,body);
         let matches=|a:&Alert|matches!(a.source,AlertSource::Internal|AlertSource::MailCode(..))&&belongs(&a.title,&a.body);
         self.alerts.retain(|a|!matches(a));
+        self.health_cards.retain(|a|!matches(a));
         if self.notice.as_ref().is_some_and(matches){self.notice=None;}
         if self.hud_notice.as_ref().is_some_and(matches){self.hud_notice=None;}
         self.pending.retain(|cmd|!matches!(cmd,Cmd::Notify(title,body,_) if belongs(title,body)));
@@ -670,6 +693,9 @@ impl App {
             AlertSource::Plugin { .. } => self.settings.notifications,
         };
         self.alerts.retain(&allowed);
+        self.health_cards.retain(&allowed);
+        if !self.settings.notifications { self.health_cards.clear(); }
+        if self.health_cards.is_empty() { self.health_card_revealed=None; }
         if self.notice.as_ref().is_some_and(|a|!allowed(a)){self.notice=None;}
         if self.hud_notice.as_ref().is_some_and(|a|!allowed(a)){self.hud_notice=None;}
         if self.fullscreen_hidden {
@@ -851,6 +877,27 @@ impl App {
             }
             if let Some(kind)=a.health() {
                 if nc.hit(0.0,0.0,175.0,44.0,"health-notice-confirm").clicked(){self.confirm_health_reminder(kind);}
+            }
+        }
+    }
+    /// 岛下常驻的健康提醒卡，参照消息提示的卡片样式：
+    /// 图标与标题在顶行、正文居中、确认按钮沉底，右上角「✕」供人工关闭。
+    pub(crate) fn draw_health_card(&mut self,c:&Card,a:&Alert,kind:HealthReminder){
+        notice_icon(c,24.0,27.0,a);
+        c.centered_text(46.0,27.0,&c.fit(a.display_title(),12.0,W::Semibold,248.0),12.0,W::Semibold,theme::WHITE,H::Left);
+        if crate::paint::close_button(c,334.0,27.0,"health-card-close"){
+            self.dismiss_health_card();
+            return;
+        }
+        c.centered_text(24.0,54.0,&c.fit(&a.display_body(),10.5,W::Regular,312.0),10.5,W::Regular,theme::GRAY,H::Left);
+        if notice_button(c,186.0,72.0,74.0,crate::tr!("知道了", "Got it"),"health-card-confirm"){
+            self.confirm_health_reminder(kind);
+        }
+        let action=match kind{HealthReminder::Water=>crate::tr!("喝一口", "Log Drink"),HealthReminder::Sit=>crate::tr!("起身了", "Stood Up")};
+        if notice_button(c,266.0,72.0,74.0,action,"health-card-action"){
+            match kind {
+                HealthReminder::Water=>self.drink_water(),
+                HealthReminder::Sit=>self.stood_up(),
             }
         }
     }

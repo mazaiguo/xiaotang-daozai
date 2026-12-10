@@ -359,17 +359,23 @@ impl App {
     pub(crate) fn draw_plugin_notice_detail(&mut self, c: &Card, cmds: &mut Vec<Cmd>) {
         let Some(notice) = self.plugin_notice_ui.detail.as_ref() else { return; };
         let status = self.plugin_notice_ui.is_status(&notice.source, &notice.id);
-        source_icon(c, 24.0, 27.0, notice);
-        let heading = format!("{} · {}", notice.name, notice_title(notice, status));
-        c.centered_text(43.0, 27.0, &c.fit(&heading, size::TITLE, W::Semibold, 220.0), size::TITLE, W::Semibold, theme::WHITE, H::Left);
-        let close = button(c, 364.0, 15.0, 42.0, crate::tr!("关闭", "Close"), "plugin-detail-close");
-        let open = notice.session.is_some() && button(c, 287.0, 15.0, 70.0, action_label(notice, status), "plugin-detail-open");
-        if self.settings.notification_preview && notice.interaction.is_some() && !close && !open {
+        // 消息卡样式：来源名与「✕」在顶行，标题单独一行，正文铺满中部，操作按钮沉到底部。
+        source_icon(c, 22.0, 26.0, notice);
+        c.centered_text(41.0, 26.0, &c.fit(&notice.name, 10.5, W::Regular, 330.0), 10.5, W::Regular, theme::GRAY, H::Left);
+        let close = crate::paint::close_button(c, 397.0, 26.0, "plugin-detail-close");
+        if close {
+            self.close_plugin_notice_detail();
+            return;
+        }
+        c.centered_text(20.0, 57.0, &c.fit(notice_title(notice, status), size::TITLE, W::Semibold, 379.0), size::TITLE, W::Semibold, theme::WHITE, H::Left);
+        if self.settings.notification_preview && notice.interaction.is_some() {
+            // 交互视图的按钮就在底部一行，不再叠加「打开会话」。
             self.draw_plugin_notice_interaction(c, cmds);
             return;
         }
-        c.fill(15.0, 46.0, 389.0, 144.0, 9.0, theme::CARD);
-        let rect = c.rect(27.0, 55.0, 365.0, 127.0);
+        let open = notice.session.is_some() && button(c, 314.0, 172.0, 85.0, action_label(notice, status), "plugin-detail-open");
+        c.fill(15.0, 68.0, 389.0, 100.0, 9.0, theme::CARD);
+        let rect = c.rect(27.0, 77.0, 365.0, 82.0);
         let body = if !self.settings.notification_preview && !notice.push_body {
             crate::tr!("通知正文已隐藏", "Notification body is hidden")
         } else if notice.markdown.trim().is_empty() {
@@ -384,11 +390,7 @@ impl App {
         egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(rect.height()).show(&mut ui, |ui| {
             draw_markdown(ui, body);
         });
-        if close {
-            self.plugin_notice_ui.detail = None;
-            self.plugin_notice_ui.answers.clear();
-            self.plugin_notice_ui.submitted = false;
-        } else if open {
+        if open {
             let (source, id) = (notice.source.clone(), notice.id.clone());
             self.open_plugin_notice(&source, &id, cmds);
         }
@@ -398,8 +400,8 @@ impl App {
         let notice_ui = &mut self.plugin_notice_ui;
         let notice = notice_ui.detail.as_ref().unwrap();
         let offer = notice.interaction.as_ref().unwrap();
-        c.fill(15.0, 46.0, 389.0, 110.0, 9.0, theme::CARD);
-        let body = c.rect(27.0, 53.0, 365.0, 95.0);
+        c.fill(15.0, 68.0, 389.0, 92.0, 9.0, theme::CARD);
+        let body = c.rect(27.0, 77.0, 365.0, 74.0);
         let id = egui::Id::new(("plugin-notice-interaction", &notice.source, &notice.id));
         let mut ui = egui::Ui::new(c.ui.ctx().clone(), id, egui::UiBuilder::new()
             .max_rect(body).layer_id(c.painter.layer_id()).style(c.ui.style().clone()));
@@ -450,18 +452,18 @@ impl App {
             });
         });
         if notice_ui.submitted {
-            c.centered_text(22.0, 181.0, "等待接入端接收", size::SMALL, W::Regular, theme::GRAY, H::Left);
+            c.centered_text(22.0, 184.0, "等待接入端接收", size::SMALL, W::Regular, theme::GRAY, H::Left);
             return;
         }
-        let decision = if button(c, 20.0, 164.0, 90.0, "交回客户端", "plugin-notice-return") {
+        let decision = if button(c, 20.0, 172.0, 90.0, "交回客户端", "plugin-notice-return") {
             Some(Decision::ReturnToClient)
         } else {
             match offer {
                 Interaction::Approval { .. } => {
-                    if button(c, 222.0, 164.0, 76.0, "拒绝", "plugin-notice-deny") {
+                    if button(c, 228.0, 172.0, 76.0, "拒绝", "plugin-notice-deny") {
                         Some(Decision::Deny)
                     } else if offer.accepts(&Decision::AllowOnce)
-                        && button(c, 305.0, 164.0, 90.0, "同意本次", "plugin-notice-allow") {
+                        && button(c, 309.0, 172.0, 90.0, "同意本次", "plugin-notice-allow") {
                         Some(Decision::AllowOnce)
                     } else {
                         None
@@ -469,7 +471,7 @@ impl App {
                 }
                 Interaction::Question { .. } => {
                     let decision = Decision::Answer { answers: notice_ui.answers.clone() };
-                    (offer.accepts(&decision) && button(c, 305.0, 164.0, 90.0, "发送答案", "plugin-notice-answer")).then_some(decision)
+                    (offer.accepts(&decision) && button(c, 309.0, 172.0, 90.0, "发送答案", "plugin-notice-answer")).then_some(decision)
                 }
             }
         };
