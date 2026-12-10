@@ -7,8 +7,8 @@ use eframe::egui::{self, Color32};
 use std::collections::VecDeque;
 
 pub(crate) const DETAIL_HEIGHT: f32 = 204.0;
-/// 岛下内容卡按正文行数自适应高度：短内容收紧，长内容仍以 204 为上限内部滚动。
-/// 头部两行（来源 + 标题）约 68，底部按钮约 32，正文每行约 15。
+/// 岛下内容卡按正文行数自适应高度，样式与起身/喝水/新消息卡一致：
+/// 图标与标题一行（约 46）+ 正文行数 × 15 + 底部按钮（约 44）/留白（14）。
 pub(crate) fn detail_card_height(ctx: &egui::Context, notice: &Completion, preview: bool, push_body: bool) -> f32 {
     let body = if !preview && !push_body {
         crate::tr!("通知正文已隐藏", "Notification body is hidden")
@@ -17,8 +17,11 @@ pub(crate) fn detail_card_height(ctx: &egui::Context, notice: &Completion, previ
     } else {
         &notice.markdown
     };
-    let lines = ctx.fonts(|fonts| fonts.layout(body.to_owned(), theme::font(size::BODY, W::Regular), theme::WHITE, 365.0)).rows.len();
-    (68.0 + lines.min(8) as f32 * 15.0 + 32.0).min(DETAIL_HEIGHT)
+    let lines = ctx.fonts(|fonts| fonts.layout(body.to_owned(), theme::font(size::BODY, W::Regular), theme::WHITE, 312.0)).rows.len();
+    // 交互（审批/问答）内容行数不可预估，给满高度，卡内滚动。
+    if notice.interaction.is_some() { return DETAIL_HEIGHT; }
+    let buttons = if notice.session.is_some() { 44.0 } else { 14.0 };
+    (46.0 + lines.min(8) as f32 * 15.0 + buttons).min(DETAIL_HEIGHT)
 }
 const MAX_UNREAD_PER_SOURCE: usize = 4;
 const MAX_UNREAD: usize = MAX_SOURCES * MAX_UNREAD_PER_SOURCE;
@@ -381,16 +384,18 @@ impl App {
     pub(crate) fn draw_plugin_notice_detail(&mut self, c: &Card, cmds: &mut Vec<Cmd>) {
         let Some(notice) = self.plugin_notice_ui.detail.as_ref() else { return; };
         let status = self.plugin_notice_ui.is_status(&notice.source, &notice.id);
-        let preview = self.settings.notification_preview || notice.push_body;
-        // 消息卡样式：来源名与「✕」在顶行，标题单独一行，正文居中，操作按钮沉到底部。
-        source_icon(c, 22.0, 26.0, notice);
-        c.centered_text(41.0, 26.0, &c.fit(&notice.name, 10.5, W::Regular, 330.0), 10.5, W::Regular, theme::GRAY, H::Left);
-        let close = crate::paint::close_button(c, 397.0, 26.0, "plugin-detail-close");
+        // 与起身/喝水/新消息卡同款：图标与标题在顶行、正文灰字直接排、有会话时按钮沉底。
+        // 岛下浮卡与展开面板宽度不同，布局按实际卡宽排。
+        let card_w = c.painter.clip_rect().width() / c.s;
+        let card_h = c.painter.clip_rect().height() / c.s;
+        let close_x = card_w - 26.0;
+        source_icon(c, 24.0, 27.0, notice);
+        c.centered_text(46.0, 27.0, &c.fit(notice_title(notice, status), 12.0, W::Semibold, close_x - 58.0), 12.0, W::Semibold, theme::WHITE, H::Left);
+        let close = crate::paint::close_button(c, close_x, 27.0, "plugin-detail-close");
         if close {
             self.close_plugin_notice_detail();
             return;
         }
-        c.centered_text(20.0, 57.0, &c.fit(notice_title(notice, status), size::TITLE, W::Semibold, 379.0), size::TITLE, W::Semibold, theme::WHITE, H::Left);
         let body = if !self.settings.notification_preview && !notice.push_body {
             crate::tr!("通知正文已隐藏", "Notification body is hidden")
         } else if notice.markdown.trim().is_empty() {
@@ -398,28 +403,26 @@ impl App {
         } else {
             &notice.markdown
         };
-        // 交互视图独占中部与底部：位置随卡高走。
         if self.settings.notification_preview && notice.interaction.is_some() {
             self.draw_plugin_notice_interaction(c, cmds);
             return;
         }
-        let bottom_y = c.painter.clip_rect().height() / c.s - 30.0;
-        let open = notice.session.is_some() && button(c, 314.0, bottom_y, 85.0, action_label(notice, status), "plugin-detail-open");
-        // 正文区填满标题与底部按钮之间，卡片高度随正文行数自适应。
-        let body_top = 68.0;
-        let body_h = (bottom_y - body_top - 8.0).max(24.0);
-        c.fill(15.0, body_top, 389.0, body_h, 9.0, theme::CARD);
-        let inner = c.rect(27.0, body_top + 9.0, 365.0, (body_h - 18.0).max(12.0));
+        // 正文直接排在标题下方，无嵌套底色；长内容超出卡高的部分在卡内滚动。
+        let body_bottom = if notice.session.is_some() { card_h - 44.0 } else { card_h - 12.0 };
+        let rect = c.rect(24.0, 46.0, (card_w - 48.0).max(40.0), (body_bottom - 46.0).max(15.0));
         let scroll_id = egui::Id::new(("plugin-notice-markdown", &notice.source, &notice.id));
         let mut ui = egui::Ui::new(c.ui.ctx().clone(), scroll_id, egui::UiBuilder::new()
-            .max_rect(inner).layer_id(c.painter.layer_id()).style(c.ui.style().clone()));
-        ui.set_clip_rect(inner.intersect(c.painter.clip_rect()));
-        egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(inner.height()).show(&mut ui, |ui| {
+            .max_rect(rect).layer_id(c.painter.layer_id()).style(c.ui.style().clone()));
+        ui.set_clip_rect(rect.intersect(c.painter.clip_rect()));
+        egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(rect.height()).show(&mut ui, |ui| {
             draw_markdown(ui, body);
         });
-        if open {
-            let (source, id) = (notice.source.clone(), notice.id.clone());
-            self.open_plugin_notice(&source, &id, cmds);
+        if notice.session.is_some() {
+            let open = button(c, card_w - 94.0, card_h - 32.0, 74.0, action_label(notice, status), "plugin-detail-open");
+            if open {
+                let (source, id) = (notice.source.clone(), notice.id.clone());
+                self.open_plugin_notice(&source, &id, cmds);
+            }
         }
     }
 
@@ -427,10 +430,9 @@ impl App {
         let notice_ui = &mut self.plugin_notice_ui;
         let notice = notice_ui.detail.as_ref().unwrap();
         let offer = notice.interaction.as_ref().unwrap();
-        let bottom_y = c.painter.clip_rect().height() / c.s - 30.0;
-        let body_h = (bottom_y - 68.0 - 8.0).max(24.0);
-        c.fill(15.0, 68.0, 389.0, body_h, 9.0, theme::CARD);
-        let body = c.rect(27.0, 77.0, 365.0, (body_h - 18.0).max(12.0));
+        let card_w = c.painter.clip_rect().width() / c.s;
+        let bottom_y = c.painter.clip_rect().height() / c.s - 32.0;
+        let body = c.rect(24.0, 46.0, (card_w - 48.0).max(40.0), (bottom_y - 50.0).max(15.0));
         let id = egui::Id::new(("plugin-notice-interaction", &notice.source, &notice.id));
         let mut ui = egui::Ui::new(c.ui.ctx().clone(), id, egui::UiBuilder::new()
             .max_rect(body).layer_id(c.painter.layer_id()).style(c.ui.style().clone()));
@@ -484,15 +486,17 @@ impl App {
             c.centered_text(22.0, bottom_y + 15.0, "等待接入端接收", size::SMALL, W::Regular, theme::GRAY, H::Left);
             return;
         }
+        let right_x = card_w - 98.0;
+        let deny_x = right_x - 84.0;
         let decision = if button(c, 20.0, bottom_y, 90.0, "交回客户端", "plugin-notice-return") {
             Some(Decision::ReturnToClient)
         } else {
             match offer {
                 Interaction::Approval { .. } => {
-                    if button(c, 228.0, bottom_y, 76.0, "拒绝", "plugin-notice-deny") {
+                    if button(c, deny_x, bottom_y, 76.0, "拒绝", "plugin-notice-deny") {
                         Some(Decision::Deny)
                     } else if offer.accepts(&Decision::AllowOnce)
-                        && button(c, 309.0, bottom_y, 90.0, "同意本次", "plugin-notice-allow") {
+                        && button(c, right_x, bottom_y, 90.0, "同意本次", "plugin-notice-allow") {
                         Some(Decision::AllowOnce)
                     } else {
                         None
@@ -500,7 +504,7 @@ impl App {
                 }
                 Interaction::Question { .. } => {
                     let decision = Decision::Answer { answers: notice_ui.answers.clone() };
-                    (offer.accepts(&decision) && button(c, 309.0, bottom_y, 90.0, "发送答案", "plugin-notice-answer")).then_some(decision)
+                    (offer.accepts(&decision) && button(c, right_x, bottom_y, 90.0, "发送答案", "plugin-notice-answer")).then_some(decision)
                 }
             }
         };
