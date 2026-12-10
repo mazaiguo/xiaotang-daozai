@@ -1038,6 +1038,10 @@ pub struct App {
     pub(crate) health_cards: std::collections::VecDeque<Alert>,
     /// 岛下当前显示的卡片与其开始显示的时刻（换卡时重新做下滑淡入）。
     pub(crate) health_card_revealed: Option<(HealthReminder, f64)>,
+    /// 新消息提醒（微信/QQ/企业微信/飞书/钉钉）在岛下弹出的常驻卡片，按账号排队。
+    pub(crate) messenger_cards: std::collections::VecDeque<Alert>,
+    /// 岛下当前显示的新消息卡与其开始显示的时刻（换卡时重新做下滑淡入）。
+    pub(crate) messenger_card_revealed: Option<((crate::messenger::Messenger, u32), f64)>,
     notice_width: Spring,
     notice_details: bool,
     pub pending_messengers:Vec<Unread>,
@@ -1279,7 +1283,7 @@ impl App {
             mouse_passthrough_enabled: false,
             forced_open_until:0.0, settings_open:false, settings_window:std::sync::Arc::new(std::sync::Mutex::new(crate::settings_window::State::load())), displays:Vec::new(), browser_at_top:false, browser_minimal_active:false, glass_tint:0.0, fluid:Default::default(), fluid_origin:Pos2::ZERO, fluid_art:None, fluid_title:String::new(), screen:None, horizontal_width:WIN_W, settings_focus_requested:false, settings_tab:0, settings_category:0, messenger_statuses:Default::default(), notification_apps:model::NotificationApps::load(), subpage:None, task_dialog:None,
             listener_status: crate::tr!("尚未连接", "Not connected").into(),
-            notification_bell_until: 0.0, notification_bell_at: -10.0, notice: None, hud_notice: None, hud_alpha: 0.0, health_cards: Default::default(), health_card_revealed: None, notice_width:Spring::new(0.0,CLOSE.0,CLOSE.1), notice_details:false, pending_messengers:Vec::new(), messenger_scroll:0.0, alerts: Default::default(), history: Default::default(), pending: vec![],
+            notification_bell_until: 0.0, notification_bell_at: -10.0, notice: None, hud_notice: None, hud_alpha: 0.0, health_cards: Default::default(), health_card_revealed: None, messenger_cards: Default::default(), messenger_card_revealed: None, notice_width:Spring::new(0.0,CLOSE.0,CLOSE.1), notice_details:false, pending_messengers:Vec::new(), messenger_scroll:0.0, alerts: Default::default(), history: Default::default(), pending: vec![],
             #[cfg(windows)]
             plugin_notice_ui: Default::default(),
             #[cfg(windows)]
@@ -2334,10 +2338,13 @@ impl App {
         }
         self.island_lyrics_active()&&!self.open&&!self.notice.as_ref().is_some_and(|a|a.meeting.is_some()||self.settings.notification_preview&&matches!(a.source,crate::extras::AlertSource::External(_)))
     }
-    /// 喝水/起身等健康提醒在收起时的展示方式：不替换岛体，改为浮在岛下的卡片（侧边停靠维持原横幅）。
+    /// 收起时浮在岛下而不是替换岛体的提醒：健康提醒和消息类新消息（极简刘海的消息仍走横幅，未读不常挂）。
     pub(crate) fn below_island_notice(&self) -> bool {
-        !self.side() && !self.compact_notices() && !self.open
-            && self.notice.as_ref().is_some_and(|a| a.health().is_some())
+        let Some(a)=self.notice.as_ref() else { return false; };
+        if self.side()||self.compact_notices()||self.open {return false;}
+        if a.health().is_some() {return true;}
+        if self.effective_minimal() {return false;}
+        a.messenger().is_some()||a.unread.is_some()
     }
     /// 岛收起时浮在岛下的卡片位置：顶部停靠在岛体下方，底部停靠镜像到上方，水平随岛居中并完整留在屏幕内。
     fn below_island_rect(&self, win:Rect, panel:Rect, width:f32, height:f32) -> Rect {
@@ -3174,7 +3181,7 @@ impl App {
             self.hover_open_area = Some(hit.translate(-win.center().to_vec2()));
         }
         let mut page_transition=false;
-        // 岛下浮层：正文推送的内容卡与健康提醒卡片，参与窗口区域、轮廓裁剪与命中。
+        // 岛下浮层：正文推送的内容卡、新消息卡与健康提醒卡片，参与窗口区域、轮廓裁剪与命中。
         #[cfg_attr(not(windows), allow(unused_mut))]
         let mut below_detail_rect:Option<Rect>=None;
         #[cfg(feature="sdk-js")]
@@ -3217,6 +3224,40 @@ impl App {
             } else {origin};
             self.toast_layer(&Card::new(ui,toast_origin,win),if bottom {-36.0}else{h+8.0})
         }else{None};
+        // 新消息卡（微信/QQ/企业微信/飞书/钉钉）浮在岛下：常驻，直到查看或人工关闭。
+        let mut below_messenger_rect:Option<Rect>=None;
+        if let Some(a)=self.messenger_card().cloned() {
+            let key=a.unread.map(|u|(u.source,u.pid));
+            if self.messenger_card_revealed.as_ref().is_none_or(|(shown,_)|Some(*shown)!=key) {
+                self.messenger_card_revealed=key.map(|k|(k,self.t));
+            }
+            let e=(self.t-self.messenger_card_revealed.map_or(a.at,|(_,at)|at)) as f32;
+            let mut rect=self.below_island_rect(win,panel,crate::extras::BELOW_CARD_W,crate::extras::BELOW_CARD_H);
+            // 内容卡也浮在岛下时，消息卡错开到它下面。
+            if let Some(detail)=below_detail_rect {
+                let gap=detail.height()+6.0;
+                rect=rect.translate(Vec2::new(0.0,if bottom {-gap}else{gap}));
+            }
+            let alpha=smoothstep(0.05,0.30,e);
+            if alpha>0.003 {
+                let rise=(1.0-anim::ease_out_cubic((e/0.3).min(1.0)))*8.0;
+                let dy=if bottom {rise}else{-rise};
+                rect=rect.translate(Vec2::new(0.0,dy));
+                let interactive=alpha>=0.85;
+                let from=crate::skin_paint::shape_count(&ctx,layer);
+                shape::shadow(&painter,rect,0.0,0.0,14.0,0.5*shadow_k*alpha);
+                painter.rect_filled(rect,14.0,paint::alpha(self.island_overlay_fill(),alpha));
+                if glass_skin {
+                    painter.rect_stroke(rect,14.0,egui::Stroke::new(1.0_f32,paint::alpha(self.glass_rim(),alpha)),egui::StrokeKind::Inside);
+                }
+                keep_colors.push((from,crate::skin_paint::shape_count(&ctx,layer)));
+                let c=Card::new(ui,rect.min,rect.intersect(ui.max_rect())).faded(alpha);
+                let c=if interactive {c}else{c.ghost()};
+                self.draw_messenger_card(&c,&a,&mut cmds);
+                if interactive {top_bar_notice=Some(rect.intersect(ui.max_rect()));}
+                below_messenger_rect=Some(rect);
+            }
+        }
         // 健康提醒（喝水/起身）浮在岛下：卡片常驻，直到人工确认或关闭，出现时下滑淡入。
         let mut below_health_rect:Option<Rect>=None;
         if let Some(kind)=self.health_card_kind() {
@@ -3225,10 +3266,10 @@ impl App {
                 self.health_card_revealed=Some((kind,self.t));
             }
             let e=(self.t-self.health_card_revealed.map_or(a.at,|(_,at)|at)) as f32;
-            let mut rect=self.below_island_rect(win,panel,crate::extras::HEALTH_CARD_W,crate::extras::HEALTH_CARD_H);
-            // 内容卡也浮在岛下时，健康卡错开到它下面，两张卡叠放不互相遮挡。
-            if let Some(detail)=below_detail_rect {
-                let gap=detail.height()+6.0;
+            let mut rect=self.below_island_rect(win,panel,crate::extras::BELOW_CARD_W,crate::extras::BELOW_CARD_H);
+            // 上面的内容卡或消息卡也浮在岛下时，健康卡再往下错开一层。
+            for upper in [below_detail_rect,below_messenger_rect].into_iter().flatten() {
+                let gap=upper.height()+6.0;
                 rect=rect.translate(Vec2::new(0.0,if bottom {-gap}else{gap}));
             }
             let alpha=smoothstep(0.05,0.30,e);
@@ -3286,6 +3327,7 @@ impl App {
         if let Some(r)=messenger_rect{region=region.union(r.expand(5.0));}
         if let Some(rect)=notice_shape {region=region.union(rect.expand2(Vec2::new(12.0,8.0)));}
         if let Some(rect)=notice_details {region=region.union(rect.expand(12.0));}
+        if let Some(rect)=below_messenger_rect {region=region.union(rect.expand2(Vec2::new(12.0,8.0)));}
         if let Some(rect)=below_health_rect {region=region.union(rect.expand2(Vec2::new(12.0,8.0)));}
         if let Some(rect)=below_detail_rect {region=region.union(rect.expand(12.0));}
         // 胶囊上方留空的那一小条也要在窗口区域内，阴影才不会被截断。
@@ -3319,6 +3361,7 @@ impl App {
                 shapes.push(GlassShape::Round(rel(r),radius));
             }
             if let Some(r)=floating_toast {shapes.push(GlassShape::Round(rel(r),11.0));}
+            if let Some(r)=below_messenger_rect {shapes.push(GlassShape::Round(rel(r),14.0));}
             if let Some(r)=below_health_rect {shapes.push(GlassShape::Round(rel(r),14.0));}
             if let Some(r)=below_detail_rect {shapes.push(GlassShape::Round(rel(r),14.0));}
             shapes.extend(tooltips.iter().map(|r|GlassShape::Round(rel(*r),6.0)));
@@ -3450,8 +3493,8 @@ impl App {
             page_scroll_area:self.page_scroll_area.or(canvas_scroll).map(rel),
             watch_outside_hover:opening_area_hovered && !inside,
             click_through: minimal_strip && !self.open && self.position_drag.is_none(),
-            notice_hit:notice_shape.into_iter().chain(notice_details).chain(below_health_rect).chain(below_detail_rect).chain(messenger_rect).chain(self.shelf_menu_rect).reduce(|a,b|a.union(b)).map(rel),
-            top_bar_notice:top_bar_notice.into_iter().chain(notice_details.map(|r|r.intersect(ui.max_rect()))).chain(below_health_rect).chain(below_detail_rect).filter(|r|r.is_positive()).reduce(|a,b|a.union(b)).map(rel),
+            notice_hit:notice_shape.into_iter().chain(notice_details).chain(below_messenger_rect).chain(below_health_rect).chain(below_detail_rect).chain(messenger_rect).chain(self.shelf_menu_rect).reduce(|a,b|a.union(b)).map(rel),
+            top_bar_notice:top_bar_notice.into_iter().chain(notice_details.map(|r|r.intersect(ui.max_rect()))).chain(below_messenger_rect).chain(below_health_rect).chain(below_detail_rect).filter(|r|r.is_positive()).reduce(|a,b|a.union(b)).map(rel),
             file_drop_zone,
             expanded: self.open,
             editing,
@@ -3500,7 +3543,7 @@ impl App {
             let width=self.w.pos.min(width);
             let height=self.h.pos.min(height);
             Rect::from_min_size(Pos2::new(cx-width/2.0,top),Vec2::new(width,height))
-        } else if self.notice.is_some()&&!self.compact_notices()&&!self.open {
+        } else if self.notice.is_some()&&!self.compact_notices()&&!self.open&&!self.below_island_notice() {
             let (w,h)=self.base_size();Rect::from_min_size(Pos2::new(cx-(w+8.0)/2.0,top),Vec2::new(w+8.0,h+6.0))
         } else if p > 0.04 || self.open {
             Rect::from_min_size(Pos2::new(cx - PW / 2.0 - 4.0, top), Vec2::new(PW + 8.0, self.expanded_height() + 2.0))
@@ -3601,9 +3644,20 @@ impl App {
 
     fn messenger_badge_rect(&self,win:Rect,panel:Rect)->Option<Rect>{
         if self.unread_count()==0 || self.browser_minimal_active && !self.open {return None;}
-        // 完整横幅已包含该来源图标。歌词模式和横幅收起后使用常驻入口。
+        // 完整横幅或岛下消息卡已包含该来源图标。歌词模式和横幅收起后使用常驻入口；
+        // 岛上正显示其他横幅（如系统通知）时，未读图标仍与横幅并排。
+        // 图标栈同时承载插件未读，有插件图标时不能整块隐藏。
+        #[cfg(windows)]
+        let plugin_icons=self.plugin_notice_ui.collapsed_count()>0;
+        #[cfg(not(windows))]
+        let plugin_icons=false;
+        let first_source=self.pending_messengers.first().map(|u|u.source);
+        let notice_messenger=self.notice.as_ref().and_then(|a|a.messenger());
+        let banner_showing=self.notice.is_some()&&!self.compact_notices()&&!self.below_island_notice();
+        let card_source=self.messenger_card().and_then(|a|a.unread.map(|u|u.source));
         if !self.open && !self.compact_notices() && self.unread_count()==1 && self.pending_messengers.len()==1
-            && self.notice.as_ref().and_then(|a|a.messenger())==self.pending_messengers.first().map(|u|u.source){return None;}
+            && (banner_showing && notice_messenger==first_source
+                || !banner_showing && !plugin_icons && card_source==first_source){return None;}
         let bounds=self.screen.map_or(win,|screen|screen.intersect(win));
         let appear=self.messenger_appear();
         if appear>0.02 {

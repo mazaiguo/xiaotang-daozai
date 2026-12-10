@@ -6,9 +6,9 @@ use crate::theme::{self, size, W};
 use eframe::egui::{self, Color32, Rect};
 use std::borrow::Cow;
 
-/// 岛下健康提醒卡的尺寸。
-pub(crate) const HEALTH_CARD_W: f32 = 360.0;
-pub(crate) const HEALTH_CARD_H: f32 = 100.0;
+/// 岛下常驻提醒卡的尺寸（健康提醒与新消息卡共用同一卡片样式）。
+pub(crate) const BELOW_CARD_W: f32 = 360.0;
+pub(crate) const BELOW_CARD_H: f32 = 100.0;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AlertSource {
@@ -523,6 +523,14 @@ impl App {
             self.health_cards.retain(|card|card.health()!=Some(kind));
             self.health_cards.push_back(a.clone());
         }
+        // 新消息提醒同样作为岛下常驻卡片：按账号排队，直到查看或人工关闭。
+        if a.messenger().is_some() || a.unread.is_some() {
+            let key=a.unread.map(|u|(u.source,u.pid));
+            match self.messenger_cards.iter_mut().find(|card| card.unread.map(|u|(u.source,u.pid))==key) {
+                Some(card)=>*card=a.clone(),
+                None=>self.messenger_cards.push_back(a.clone()),
+            }
+        }
         if self.settings.notifications {
             const MAX_PENDING_ALERTS: usize = 8;
             #[cfg(windows)]
@@ -620,7 +628,7 @@ impl App {
                 self.pending_messengers[index].window=window;
                 if source.adapter().capture==crate::messenger::Capture::Taskbar{
                     let unread=self.pending_messengers[index];
-                    for alert in self.alerts.iter_mut().chain(self.notice.iter_mut()){
+                    for alert in self.alerts.iter_mut().chain(self.notice.iter_mut()).chain(self.messenger_cards.iter_mut()){
                         if alert.unread.is_some_and(|old|old.source==source && old.pid==pid){alert.unread=Some(unread);}
                     }
                 }else{self.clear_account_notices(source,pid);}
@@ -694,15 +702,20 @@ impl App {
         };
         self.alerts.retain(&allowed);
         self.health_cards.retain(&allowed);
+        self.messenger_cards.retain(&allowed);
         if !self.settings.notifications { self.health_cards.clear(); }
         if self.health_cards.is_empty() { self.health_card_revealed=None; }
+        // 新消息卡跟随未读状态：账号已查看或退出即收卡，窗口更新时换新的提醒内容。
+        self.messenger_cards.retain(|card| card.unread.is_some_and(|u|
+            self.pending_messengers.iter().any(|pending| pending.source==u.source && pending.pid==u.pid)));
+        if self.messenger_cards.is_empty() { self.messenger_card_revealed=None; }
         if self.notice.as_ref().is_some_and(|a|!allowed(a)){self.notice=None;}
         if self.hud_notice.as_ref().is_some_and(|a|!allowed(a)){self.hud_notice=None;}
         if self.fullscreen_hidden {
             self.pending.retain(|cmd|!matches!(cmd,Cmd::Notify(title,..)if HealthReminder::ALL.into_iter().any(|kind|title==kind.title())));
         }
         if !self.settings.notification_preview {
-            for a in self.alerts.iter_mut().chain(self.notice.iter_mut()).chain(self.hud_notice.iter_mut()) {
+            for a in self.alerts.iter_mut().chain(self.notice.iter_mut()).chain(self.hud_notice.iter_mut()).chain(self.messenger_cards.iter_mut()) {
                 if matches!(&a.source,AlertSource::External(_)){a.body=crate::tr!("收到新通知 · 内容已隐藏", "New notification · Preview hidden").into();}
             }
         }
@@ -878,6 +891,47 @@ impl App {
             if let Some(kind)=a.health() {
                 if nc.hit(0.0,0.0,175.0,44.0,"health-notice-confirm").clicked(){self.confirm_health_reminder(kind);}
             }
+        }
+    }
+    /// 当前浮在岛下等待人工处理的新消息卡；展开、侧停、极简、歌词上岛或全屏时隐藏，
+    /// 由展开的未读胶囊或原横幅接管。极简刘海保持「未读不常挂」。
+    pub(crate) fn messenger_card(&self)->Option<&Alert> {
+        if !self.settings.notifications||self.fullscreen_hidden||self.side()||self.open
+            ||self.compact_notices()||self.effective_minimal(){return None;}
+        self.messenger_cards.front()
+    }
+    /// 关闭岛下的新消息卡：与原横幅「关闭」一致——QQ 等可清除未读的客户端一并交回系统，
+    /// 微信等只收卡片，未读仍留在常驻入口等窗口确认；同一账号的瞬态横幅和铃铛一并结束。
+    pub(crate) fn dismiss_messenger_card(&mut self,card:&Alert) {
+        let key=card.unread.map(|u|(u.source,u.pid));
+        self.messenger_cards.retain(|current| current.unread.map(|u|(u.source,u.pid))!=key);
+        if self.notice.as_ref().is_some_and(|n|n.unread.map(|u|(u.source,u.pid))==key) {
+            self.notice=None;
+            self.notification_bell_until=0.0;
+        }
+        if let Some(unread)=card.unread.filter(|_|card.messenger().is_some_and(|source|source.adapter().dismiss_unread)) {
+            self.discard_unread(unread);
+        }
+    }
+    /// 岛下常驻的新消息卡，参照消息提示的卡片样式：
+    /// 来源图标与名称在顶行、正文居中、「查看」「关闭」沉底，右上角「✕」人工收起。
+    pub(crate) fn draw_messenger_card(&mut self,c:&Card,a:&Alert,cmds:&mut Vec<Cmd>){
+        let source=a.messenger().or_else(||a.unread.map(|u|u.source))
+            .unwrap_or(crate::app::Messenger::Wechat);
+        let scale=source.adapter().icon_scale;
+        messenger_icon(&c.scaled(24.0,27.0,scale),24.0,27.0,source);
+        c.centered_text(46.0,27.0,&c.fit(a.display_title(),12.0,W::Semibold,262.0),12.0,W::Semibold,theme::WHITE,H::Left);
+        if crate::paint::close_button(c,334.0,27.0,("messenger-card-x",source as u8,a.unread.map_or(0,|u|u.pid))) {
+            self.dismiss_messenger_card(a);
+            return;
+        }
+        c.centered_text(24.0,54.0,&c.fit(&a.display_body(),10.5,W::Regular,312.0),10.5,W::Regular,theme::GRAY,H::Left);
+        // 按钮沿用横幅的 id：极简刘海与侧边停靠仍走横幅，同一时刻只有一处绘制。
+        if notice_button(c,186.0,72.0,74.0,crate::tr!("查看", "View"),"messenger-view") {
+            cmds.push(Cmd::ViewMessenger(a.unread.unwrap_or_else(||self.latest_unread(source))));
+        }
+        if notice_button(c,266.0,72.0,74.0,crate::tr!("关闭", "Close"),"messenger-dismiss") {
+            self.dismiss_messenger_card(a);
         }
     }
     /// 岛下常驻的健康提醒卡，参照消息提示的卡片样式：

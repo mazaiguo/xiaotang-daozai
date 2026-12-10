@@ -293,3 +293,46 @@ fn qq_old_message_banners_never_rebind_to_a_new_window(){
     assert!(h.app.alerts.iter().chain(h.app.notice.iter()).all(|alert|alert.body!="旧窗口消息"),"QQ 旧消息横幅不能指向后来的新窗口");
     assert!(h.app.alerts.iter().chain(h.app.notice.iter()).any(|alert|alert.body=="新窗口消息" && alert.unread==Some(new)));
 }
+
+#[test]
+fn new_message_notices_float_below_the_island_until_handled(){
+    let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=H::new();enable(&mut h.app);h.app.settings.pet=false;
+    for _ in 0..30{h.frame(vec![]);}
+    let bar_width=h.app.current_width();
+    h.app.receive_messenger_reminder(Unread{source:Messenger::Wechat,pid:100,window:11});
+    for _ in 0..60{h.frame(vec![]);}
+    assert!((h.app.current_width()-bar_width).abs()<2.0,"新消息不再把岛体撑成横幅宽度");
+    let title=h.shapes.iter().find_map(|s|match &s.shape{
+        egui::Shape::Text(t) if t.galley.text()=="微信"&&t.opacity_factor>0.9=>Some(t.visual_bounding_rect()),
+        _=>None,
+    }).expect("新消息卡应浮在岛下显示来源");
+    assert!(title.top()>=crate::app::BAR_H+6.0,"新消息卡应出现在岛体下方，不替换岛体内容");
+    // 横幅时长（4.5 秒）过去后卡片仍在：只有查看或人工关闭才收起。
+    for _ in 0..520{h.frame(vec![]);}
+    assert!(h.app.notice.is_none(),"横幅照常到期出队");
+    assert!(h.app.messenger_card().is_some(),"岛下新消息卡不随横幅时长自行消失");
+    h.click_text("查看");
+    assert!(h.cmds.iter().any(|cmd|matches!(cmd,Cmd::ViewMessenger(unread) if unread.source==Messenger::Wechat)),"卡片「查看」照常唤起对应窗口");
+    h.click_text("关闭");
+    assert!(h.app.messenger_card().is_none(),"「关闭」人工收起卡片");
+    assert_eq!(h.app.pending_messengers.len(),1,"微信关闭只收卡片，未读仍等窗口确认");
+}
+
+#[test]
+fn messenger_cards_queue_accounts_one_by_one_and_qq_close_discards_unread(){
+    let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=H::new();enable(&mut h.app);h.app.settings.pet=false;
+    for _ in 0..30{h.frame(vec![]);}
+    let wecom=Unread{source:Messenger::WeCom,pid:100,window:11};
+    let qq=Unread{source:Messenger::Qq,pid:200,window:22};
+    h.app.receive_messenger_reminder(wecom);
+    h.app.receive_notification_from("QQ".into(),"QQ".into(),"群消息".into(),Some(qq));
+    for _ in 0..60{h.frame(vec![]);}
+    assert_eq!(h.app.messenger_card().and_then(|a|a.unread),Some(wecom),"多个账号同时未读时先显示先到的");
+    h.app.viewed_client(Messenger::WeCom,100);
+    for _ in 0..60{h.frame(vec![]);}
+    assert_eq!(h.app.messenger_card().and_then(|a|a.unread),Some(qq),"查看后一张接着显示下一张");
+    h.click_text("关闭");
+    assert!(h.app.messenger_card().is_none() && h.app.pending_messengers.is_empty(),"QQ 的卡片关闭与横幅一致，一并清除未读");
+}
