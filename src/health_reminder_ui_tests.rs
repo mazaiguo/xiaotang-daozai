@@ -129,6 +129,24 @@ fn health_notice_body_and_lyrics_badge_confirm_without_recording_water(){
 }
 
 #[test]
+fn health_notices_float_below_the_island_without_resizing_it(){
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();
+    for _ in 0..30{h.frame(vec![]);}
+    let bar_width=h.app.current_width();
+    h.app.alert("喝水时间到了","喝点水吧",2,false);
+    for _ in 0..60{h.frame(vec![]);}
+    assert!(h.app.notice.as_ref().is_some_and(|a|a.health().is_some()));
+    assert!((h.app.current_width()-bar_width).abs()<2.0,"健康提醒不再把岛体撑成横幅宽度");
+    let title=h.shapes.iter().find_map(|s|match &s.shape{
+        egui::Shape::Text(t) if t.galley.text()=="喝水时间到了"&&t.opacity_factor>0.9=>Some(t.visual_bounding_rect()),
+        _=>None,
+    }).expect("健康提醒应浮在岛下显示标题");
+    assert!(title.top()>=crate::app::BAR_H+6.0,"提醒卡片应出现在岛体下方，而不是替换岛体内容");
+    h.click_text("知道了");
+    assert!(h.app.notice.is_none() && !h.app.health_pending[0],"岛下卡片的确认按钮照常工作");
+}
+
+#[test]
 fn health_side_docks_keep_confirmation_independent(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     for dock in [crate::model::Dock::Left,crate::model::Dock::Right]{

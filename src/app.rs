@@ -2330,6 +2330,18 @@ impl App {
         }
         self.island_lyrics_active()&&!self.open&&!self.notice.as_ref().is_some_and(|a|a.meeting.is_some()||self.settings.notification_preview&&matches!(a.source,crate::extras::AlertSource::External(_)))
     }
+    /// 喝水/起身等健康提醒在收起时的展示方式：不替换岛体，改为浮在岛下的卡片（侧边停靠维持原横幅）。
+    pub(crate) fn below_island_notice(&self) -> bool {
+        !self.side() && !self.compact_notices() && !self.open
+            && self.notice.as_ref().is_some_and(|a| a.health().is_some())
+    }
+    /// 岛收起时浮在岛下的卡片位置：顶部停靠在岛体下方，底部停靠镜像到上方，水平随岛居中并完整留在屏幕内。
+    fn below_island_rect(&self, win:Rect, panel:Rect, width:f32, height:f32) -> Rect {
+        let bounds=self.screen.map_or(win,|screen|screen.intersect(win));
+        let x=(panel.center().x-width/2.0).clamp(bounds.left()+8.0,(bounds.right()-width-8.0).max(bounds.left()+8.0));
+        let y=if self.dock()==model::Dock::Bottom {panel.top()-height-6.0} else {panel.bottom()+6.0};
+        Rect::from_min_size(Pos2::new(x,y),Vec2::new(width,height))
+    }
 
     /// 换句、分段和展开高亮共用时间调整；正数延后，负数提前。
     pub(crate) fn lyric_position(&self)->f32 {(self.media.position-self.settings.lyric_delay_ms as f64/1000.0)as f32}
@@ -2451,7 +2463,7 @@ impl App {
         }else{mail}
     }
     fn base_size(&self) -> (f32, f32) {
-        if !self.compact_notices()&&!self.open {
+        if !self.compact_notices()&&!self.open&&!self.below_island_notice() {
             if let Some(a)=&self.notice {let (width,height)=self.notice_size(a);return (width+self.pet_space(),height);}
         }
         if self.side() {
@@ -2652,7 +2664,7 @@ impl App {
         let performance_bar=self.performance_on_bar();
         let performance_requested=self.performance_bar_enabled() && self.settings.performance_bar==crate::performance::BarStyle::Custom;
         let performance_visible=!env.fullscreen_hidden && !env.screen_locked &&
-            (if self.open {self.page==PERFORMANCE_PAGE} else {(performance_bar || performance_requested) && self.notice.is_none() && !self.island_lyrics_active()});
+            (if self.open {self.page==PERFORMANCE_PAGE} else {(performance_bar || performance_requested) && (self.notice.is_none() || self.below_island_notice()) && !self.island_lyrics_active()});
         let performance_detail=performance_visible && self.open && self.page==PERFORMANCE_PAGE;
         let resident_power=if performance_requested && performance_visible && !self.open { self.settings.performance_visible_metrics() & crate::performance::Metric::POWER_MASK } else {0};
         self.performance.tick_requested(self.module_on(PERFORMANCE_PAGE),performance_visible,performance_detail,self.settings.performance_temperature,resident_power,&ctx);
@@ -2727,10 +2739,10 @@ impl App {
         let lyric_flank: Option<(f32,f32)> = None;
         self.lyric_flank = lyric_flank;
         if self.pet_enabled() {
-            if let Some(a)=self.notice.as_ref().filter(|_|!self.compact_notices()&&!self.open){layout.x[bar::PET]=Some(22.0-(self.notice_size(a).0+self.pet_space())/2.0);}
+            if let Some(a)=self.notice.as_ref().filter(|_|!self.compact_notices()&&!self.open&&!self.below_island_notice()){layout.x[bar::PET]=Some(22.0-(self.notice_size(a).0+self.pet_space())/2.0);}
             else if self.island_lyrics_active() {layout.x[bar::PET]=Some(lyric_flank.map_or(0.0,|(shift,_)|shift)+60.0-self.lyric_bar_width()/2.0);}
         }
-        let centered=!self.island_lyrics_active() && (self.notice.is_none() || self.open);
+        let centered=!self.island_lyrics_active() && (self.notice.is_none() || self.open || self.below_island_notice());
         self.resident.step(layout,dt,ctx.style().animation_time>0.0&&bar::animations_enabled(),centered);
         if self.opts.fetch_lyrics {
             self.poll_lyrics();
@@ -2923,8 +2935,8 @@ impl App {
         #[cfg(feature="sdk-js")]
         self.pinned_entry_rects.clear();
         let hover_wants_open = (page_hover || self.open && opening_area_hovered) && !self.hover_lock
-            && (self.compact_notices() || self.notice.is_none() || self.open);
-        let want = plugin_notice_detail || self.hold_open || hover_wants_open || self.open && on_notice || (self.open && self.t<self.forced_open_until) || self.drag_hot || plugin_drop_hovered || volume_dragging || (self.is_editing() && self.open);
+            && (self.compact_notices() || self.notice.is_none() || self.open || self.below_island_notice());
+        let want = plugin_notice_detail && self.open || self.hold_open || hover_wants_open || self.open && on_notice || (self.open && self.t<self.forced_open_until) || self.drag_hot || plugin_drop_hovered || volume_dragging || (self.is_editing() && self.open);
         #[cfg(feature="sdk-js")]
         let want = {
             if crate::plugin_status_ui::plugin_actions_blocked(env) || plugin_notice_detail {
@@ -2988,7 +3000,7 @@ impl App {
         let notice_shape=notice_rect.map(|r|Rect::from_min_max(Pos2::new(r.left()-36.0,r.top()),r.max));
         let body=messenger_rect.filter(|_|outside_badge.is_none()).map_or(panel,|badge|panel.union(badge));
         let body=notice_shape.map_or(body,|notice|body.union(notice));
-        let minimal_strip = self.effective_minimal() && !self.island_lyrics_active() && self.notice.is_none() && self.notification_bell().is_none();
+        let minimal_strip = self.effective_minimal() && !self.island_lyrics_active() && (self.notice.is_none() || self.below_island_notice()) && self.notification_bell().is_none();
         let minimal_pill = minimal_strip && pc < 0.02;
         let flare = if minimal_pill || pill { 0.0 } else { lerp(5.0, FLARE, pc) };
         let k = (w / PW).clamp(0.3, 1.1);
@@ -3069,7 +3081,7 @@ impl App {
         self.cursor_local = env.cursor.map(|p| base.to_local(p));
 
         let mut top_bar_notice=None;
-        let banner=!self.compact_notices()&&self.notice.is_some()&&!self.open;
+        let banner=!self.compact_notices()&&self.notice.is_some()&&!self.open&&!self.below_island_notice();
         let restoring_lyrics=!self.open&&self.notice.is_none()&&self.island_lyrics_active()&&self.hud_notice.as_ref().is_some_and(|a|a.meeting.is_some()||a.source!=crate::extras::AlertSource::Internal);
         let fading_hud=!self.compact_notices()&&!self.open&&self.hud_notice.as_ref().is_some_and(|a|a.is_hud())&&(banner||self.hud_alpha>0.003);
         if fading_hud {
@@ -3148,7 +3160,7 @@ impl App {
         if pet_alpha>0.004 && !minimal_pill {
             let y=(h.min(self.base_size().1)-BAR_H).max(0.0)/2.0;
             // 吉祥物跟随皮肤换色：浅色底上变成深色版本，保持清晰。
-            let fit=if self.notice.is_some(){1.0}else{self.resident_fit()};
+            let fit=if self.notice.is_some()&&!self.below_island_notice(){1.0}else{self.resident_fit()};
             self.pet.draw(&base.scaled(cx-origin.x,15.0,fit).shifted(0.0,y).faded(pet_alpha),cx-origin.x+self.resident.position(bar::PET),self.t,palette);
         }
         let previous_scroll=self.content_scroll.take();
@@ -3157,12 +3169,32 @@ impl App {
             self.hover_open_area = Some(hit.translate(-win.center().to_vec2()));
         }
         let mut page_transition=false;
+        // 岛下浮层：正文推送的内容卡与健康提醒卡片，参与窗口区域、轮廓裁剪与命中。
+        #[cfg_attr(not(windows), allow(unused_mut))]
+        let mut below_detail_rect:Option<Rect>=None;
         #[cfg(feature="sdk-js")]
         {self.plugin_form_focused=false;self.plugin_canvas_frame=None;}
         if plugin_notice_detail {
             #[cfg(windows)]
-            if self.open && reveal > 0.6 {
-                self.draw_plugin_notice_detail(&base, &mut cmds);
+            if self.open {
+                if reveal > 0.6 {
+                    self.draw_plugin_notice_detail(&base, &mut cmds);
+                }
+            } else if !side {
+                // 岛收起时正文推送的内容卡浮在岛下，岛体保持常驻条原状。
+                let rect=self.below_island_rect(win,panel,PW,crate::plugin_notice_ui::DETAIL_HEIGHT);
+                let from=crate::skin_paint::shape_count(&ctx,layer);
+                shape::shadow(&painter,rect,0.0,0.0,14.0,0.5*shadow_k);
+                painter.rect_filled(rect,14.0,self.island_overlay_fill());
+                if glass_skin {
+                    painter.rect_stroke(rect,14.0,egui::Stroke::new(1.0_f32,self.glass_rim()),egui::StrokeKind::Inside);
+                }
+                keep_colors.push((from,crate::skin_paint::shape_count(&ctx,layer)));
+                below_detail_rect=Some(rect);
+                self.draw_plugin_notice_detail(&Card::new(ui,rect.min,rect),&mut cmds);
+                if ctx.input(|i|i.pointer.any_pressed()&&i.pointer.interact_pos().is_some_and(|p|!rect.contains(p)&&!panel.contains(p))){
+                    self.close_plugin_notice_detail();
+                }
             }
         } else if reveal > 0.004 && !banner && !restoring_lyrics {
             let c = base.shifted(0.0, (1.0 - reveal) * -5.0).faded(reveal);
@@ -3182,6 +3214,34 @@ impl App {
             } else {origin};
             self.toast_layer(&Card::new(ui,toast_origin,win),if bottom {-36.0}else{h+8.0})
         }else{None};
+        // 健康提醒（喝水/起身）浮在岛下：岛体保持常驻条原状，卡片随出现下滑淡入、随到期淡出。
+        let mut below_health_rect:Option<Rect>=None;
+        if !self.open && !self.compact_notices() && !side {
+            if let Some(a)=self.hud_notice.clone().filter(|a|a.health().is_some()) {
+                let e=(self.t-a.at) as f32;
+                let (cw,ch)=self.notice_size(&a);
+                let mut rect=self.below_island_rect(win,panel,cw,ch);
+                let alpha=self.hud_alpha*smoothstep(0.05,0.30,e);
+                if alpha>0.003 {
+                    let rise=(1.0-anim::ease_out_cubic((e/0.3).min(1.0)))*8.0;
+                    let dy=if bottom {rise}else{-rise};
+                    rect=rect.translate(Vec2::new(0.0,dy));
+                    let interactive=alpha>=0.85;
+                    let from=crate::skin_paint::shape_count(&ctx,layer);
+                    shape::shadow(&painter,rect,0.0,0.0,14.0,0.5*shadow_k*alpha);
+                    painter.rect_filled(rect,14.0,paint::alpha(self.island_overlay_fill(),alpha));
+                    if glass_skin {
+                        painter.rect_stroke(rect,14.0,egui::Stroke::new(1.0_f32,paint::alpha(self.glass_rim(),alpha)),egui::StrokeKind::Inside);
+                    }
+                    keep_colors.push((from,crate::skin_paint::shape_count(&ctx,layer)));
+                    let c=Card::new(ui,rect.min,rect.intersect(ui.max_rect())).faded(alpha);
+                    let c=if interactive {c}else{c.ghost()};
+                    self.draw_notice(&c,rect,&a,&mut cmds);
+                    if interactive {top_bar_notice=Some(rect.intersect(ui.max_rect()));}
+                    below_health_rect=Some(rect);
+                }
+            }
+        }
         if !plugin_notice_detail && (self.adding||self.editing.is_some()) && reveal > 0.9 && self.page == 4 && self.page_e() > 0.25 {
             self.input_field(ui, origin, &mut cmds);
         }
@@ -3217,6 +3277,8 @@ impl App {
         if let Some(r)=messenger_rect{region=region.union(r.expand(5.0));}
         if let Some(rect)=notice_shape {region=region.union(rect.expand2(Vec2::new(12.0,8.0)));}
         if let Some(rect)=notice_details {region=region.union(rect.expand(12.0));}
+        if let Some(rect)=below_health_rect {region=region.union(rect.expand2(Vec2::new(12.0,8.0)));}
+        if let Some(rect)=below_detail_rect {region=region.union(rect.expand(12.0));}
         // 胶囊上方留空的那一小条也要在窗口区域内，阴影才不会被截断。
         if pill && bottom {region.max.y=win.bottom();} else if pill && !side {region.min.y=region.min.y.min(win.top());}
         // 浅色皮肤：把这一帧岛体内容统一换成皮肤配色。
@@ -3248,6 +3310,8 @@ impl App {
                 shapes.push(GlassShape::Round(rel(r),radius));
             }
             if let Some(r)=floating_toast {shapes.push(GlassShape::Round(rel(r),11.0));}
+            if let Some(r)=below_health_rect {shapes.push(GlassShape::Round(rel(r),14.0));}
+            if let Some(r)=below_detail_rect {shapes.push(GlassShape::Round(rel(r),14.0));}
             shapes.extend(tooltips.iter().map(|r|GlassShape::Round(rel(*r),6.0)));
             shapes
         };
@@ -3377,8 +3441,8 @@ impl App {
             page_scroll_area:self.page_scroll_area.or(canvas_scroll).map(rel),
             watch_outside_hover:opening_area_hovered && !inside,
             click_through: minimal_strip && !self.open && self.position_drag.is_none(),
-            notice_hit:notice_shape.into_iter().chain(notice_details).chain(messenger_rect).chain(self.shelf_menu_rect).reduce(|a,b|a.union(b)).map(rel),
-            top_bar_notice:top_bar_notice.into_iter().chain(notice_details.map(|r|r.intersect(ui.max_rect()))).filter(|r|r.is_positive()).reduce(|a,b|a.union(b)).map(rel),
+            notice_hit:notice_shape.into_iter().chain(notice_details).chain(below_health_rect).chain(below_detail_rect).chain(messenger_rect).chain(self.shelf_menu_rect).reduce(|a,b|a.union(b)).map(rel),
+            top_bar_notice:top_bar_notice.into_iter().chain(notice_details.map(|r|r.intersect(ui.max_rect()))).chain(below_health_rect).chain(below_detail_rect).filter(|r|r.is_positive()).reduce(|a,b|a.union(b)).map(rel),
             file_drop_zone,
             expanded: self.open,
             editing,

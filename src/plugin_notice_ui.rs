@@ -213,6 +213,13 @@ impl App {
         self.plugin_notice_ui.detail.is_some()
     }
 
+    /// 关闭岛下（或面板内）的内容卡，并清空未提交的作答。
+    pub(crate) fn close_plugin_notice_detail(&mut self) {
+        self.plugin_notice_ui.detail = None;
+        self.plugin_notice_ui.answers.clear();
+        self.plugin_notice_ui.submitted = false;
+    }
+
     pub(crate) fn tick_plugin_notices(&mut self, ctx: &egui::Context, env: &Env) {
         self.set_plugin_notice_screen_locked(env.screen_locked);
         if !self.settings.notifications {
@@ -241,7 +248,10 @@ impl App {
             self.plugin_notice_ui.detail = Some(notice);
             self.plugin_notice_ui.answers.clear();
             self.plugin_notice_ui.submitted = false;
-            self.reveal_unread();
+            // 岛收起时内容卡浮在岛下，不再整块展开岛；已展开或侧边停靠时仍在面板内显示。
+            if self.open || self.side() {
+                self.reveal_unread();
+            }
         }
     }
 
@@ -631,8 +641,9 @@ mod tests {
         pushed.push_body = true;
         pushed.title = Some("需要你处理".into());
         app.receive_plugin_notice(Event::Completed(pushed));
-        // 正文推送的提醒不进横幅队列，直接展开岛下的内容卡并显示标题和正文。
+        // 正文推送的提醒不进横幅队列，也不展开岛：直接在岛下展开内容卡并显示标题和正文。
         assert!(app.plugin_notice_detail_open());
+        assert!(!app.open,"正文推送不能整块展开岛");
         assert!(app.plugin_notice_ui.unread.is_empty());
         assert!(app.alerts.is_empty());
         assert_eq!(app.plugin_notice_ui.detail.as_ref().unwrap().title.as_deref(), Some("需要你处理"));
