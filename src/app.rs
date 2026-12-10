@@ -3193,8 +3193,9 @@ impl App {
                     self.draw_plugin_notice_detail(&base, &mut cmds);
                 }
             } else if !side {
-                // 岛收起时正文推送的内容卡浮在岛下，岛体保持常驻条原状。
-                let rect=self.below_island_rect(win,panel,PW,crate::plugin_notice_ui::DETAIL_HEIGHT);
+                // 岛收起时正文推送的内容卡浮在岛下，岛体保持常驻条原状；卡高随正文行数自适应。
+                let height=self.plugin_notice_ui.detail_card_height(&ctx,self.settings.notification_preview);
+                let rect=self.below_island_rect(win,panel,PW,height);
                 let from=crate::skin_paint::shape_count(&ctx,layer);
                 shape::shadow(&painter,rect,0.0,0.0,14.0,0.5*shadow_k);
                 painter.rect_filled(rect,14.0,self.island_overlay_fill());
