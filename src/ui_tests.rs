@@ -5502,6 +5502,27 @@ fn water_notice_buttons_work_without_opening_panel(){
     h.app.alert("喝水时间到了","该喝水了",2,false);for _ in 0..60 {h.frame(vec![]);}
     h.click_text("喝一口");assert_eq!(h.app.water.drunk_ml,250);assert!(h.app.notice.is_none());
 }
+#[cfg(windows)]
+#[test]
+fn push_body_notice_below_island_keeps_the_resident_bar_visible(){
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();
+    for _ in 0..30{h.frame(vec![]);}
+    let notice=crate::plugin_notice::Completion{
+        source:"example.agent".into(),name:"示例助手".into(),id:"push-one".into(),
+        session:None,markdown:"# 私有回复".into(),title:Some("需要你处理".into()),icon:None,
+        action_label:None,interaction:None,push_body:true,
+    };
+    h.app.receive_plugin_notice(crate::plugin_notice::Event::Completed(notice));
+    for _ in 0..60{h.frame(vec![]);}
+    assert!(h.app.plugin_notice_detail_open() && !h.app.open,"正文推送的内容卡浮在岛下，岛保持收起");
+    assert!(h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t)if t.galley.text()=="09:41"&&t.opacity_factor>0.9)),
+        "内容卡浮在岛下时岛体的常驻条（时钟）必须照常显示，不能变成空黑条");
+    let title=h.shapes.iter().find_map(|s|match &s.shape{
+        egui::Shape::Text(t) if t.galley.text()=="需要你处理"&&t.opacity_factor>0.9=>Some(t.visual_bounding_rect()),
+        _=>None,
+    }).expect("内容卡标题应显示在岛下");
+    assert!(title.top()>=crate::app::BAR_H+6.0,"内容卡浮在岛体下方");
+}
 #[test]
 fn focus_completion_offers_starting_the_break(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();h.frame(vec![]);h.app.pomo.running=true;h.app.pomo.remaining=1.0;h.t+=2.0;h.frame(vec![]);

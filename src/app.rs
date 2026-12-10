@@ -3108,7 +3108,8 @@ impl App {
                 top_bar_notice=Some(clip);
                 self.draw_notice(&Card::new(ui,panel.min+Vec2::new(self.pet_space(),0.0),clip),panel,&a,&mut cmds);
             }
-        }else if !plugin_notice_detail && (!minimal_pill || pc > 0.0) {
+        // 岛收起时内容卡只是浮在岛下，常驻条照常画；只有岛展开、内容卡替换面板时才跳过。
+        }else if (!plugin_notice_detail || !self.open) && (!minimal_pill || pc > 0.0) {
             self.resident_header(&base, panel, cx, if restoring_lyrics{0.0}else{pc}, reveal, env, resident_day.as_ref());
         }
         if let Some(rect)=notice_rect {
