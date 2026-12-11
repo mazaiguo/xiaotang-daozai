@@ -563,11 +563,12 @@ pub fn close(c:&Card,cx:f32,cy:f32,r:f32,color:Color32) {
 }
 
 /// 圆形「✕」关闭按钮：浮在岛下的消息卡右上角用，收起卡片只能靠它人工触发。
+/// 视觉弱化（小圆、淡叉），热区保持 24 便于点按。
 pub(crate) fn close_button(c:&Card,cx:f32,cy:f32,id:impl std::hash::Hash)->bool {
     let hit=c.hit(cx-12.0,cy-12.0,24.0,24.0,id);
     let (hover,press)=c.hover_t(&hit);
-    c.circle(cx,cy,12.0,mix(theme::BTN,theme::BTN_HOVER,hover));
-    close(c,cx,cy,4.2-0.34*press,mix(Color32::from_gray(168),Color32::WHITE,hover));
+    c.circle(cx,cy,9.5,mix(Color32::from_gray(52),theme::BTN_HOVER,hover));
+    close(c,cx,cy,3.8-0.3*press,mix(Color32::from_gray(150),Color32::WHITE,hover));
     hit.clicked()
 }
 

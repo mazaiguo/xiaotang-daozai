@@ -8,7 +8,8 @@ use std::collections::VecDeque;
 
 pub(crate) const DETAIL_HEIGHT: f32 = 204.0;
 /// 岛下内容卡按正文行数自适应高度，样式与起身/喝水/新消息卡一致：
-/// 图标与标题一行（约 46）+ 正文行数 × 15 + 底部按钮（约 44）/留白（14）。
+/// 头部（图标 + 标题 + ✕）中心 22，正文从 36 起每行 15，底部留 13（无按钮）
+/// 或按钮行 + 上下各 10（有会话）。紧凑贴合内容，长正文 8 行封顶卡内滚动。
 pub(crate) fn detail_card_height(ctx: &egui::Context, notice: &Completion, preview: bool, push_body: bool) -> f32 {
     let body = if !preview && !push_body {
         crate::tr!("通知正文已隐藏", "Notification body is hidden")
@@ -17,11 +18,11 @@ pub(crate) fn detail_card_height(ctx: &egui::Context, notice: &Completion, previ
     } else {
         &notice.markdown
     };
-    let lines = ctx.fonts(|fonts| fonts.layout(body.to_owned(), theme::font(size::BODY, W::Regular), theme::WHITE, 312.0)).rows.len();
     // 交互（审批/问答）内容行数不可预估，给满高度，卡内滚动。
     if notice.interaction.is_some() { return DETAIL_HEIGHT; }
-    let buttons = if notice.session.is_some() { 44.0 } else { 14.0 };
-    (46.0 + lines.min(8) as f32 * 15.0 + buttons).min(DETAIL_HEIGHT)
+    let lines = ctx.fonts(|fonts| fonts.layout(body.to_owned(), theme::font(size::BODY, W::Regular), theme::WHITE, 312.0)).rows.len().max(1);
+    let lines = lines.min(8) as f32;
+    if notice.session.is_some() { 36.0 + lines * 15.0 + 40.0 } else { 36.0 + lines * 15.0 + 13.0 }.min(DETAIL_HEIGHT)
 }
 const MAX_UNREAD_PER_SOURCE: usize = 4;
 const MAX_UNREAD: usize = MAX_SOURCES * MAX_UNREAD_PER_SOURCE;
@@ -388,10 +389,9 @@ impl App {
         // 岛下浮卡与展开面板宽度不同，布局按实际卡宽排。
         let card_w = c.painter.clip_rect().width() / c.s;
         let card_h = c.painter.clip_rect().height() / c.s;
-        let close_x = card_w - 26.0;
-        source_icon(c, 24.0, 27.0, notice);
-        c.centered_text(46.0, 27.0, &c.fit(notice_title(notice, status), 12.0, W::Semibold, close_x - 58.0), 12.0, W::Semibold, theme::WHITE, H::Left);
-        let close = crate::paint::close_button(c, close_x, 27.0, "plugin-detail-close");
+        source_icon(c, 24.0, 22.0, notice);
+        c.centered_text(42.0, 22.0, &c.fit(notice_title(notice, status), 12.0, W::Semibold, card_w - 92.0), 12.0, W::Semibold, theme::WHITE, H::Left);
+        let close = crate::paint::close_button(c, card_w - 22.0, 22.0, "plugin-detail-close");
         if close {
             self.close_plugin_notice_detail();
             return;
@@ -407,9 +407,9 @@ impl App {
             self.draw_plugin_notice_interaction(c, cmds);
             return;
         }
-        // 正文直接排在标题下方，无嵌套底色；长内容超出卡高的部分在卡内滚动。
-        let body_bottom = if notice.session.is_some() { card_h - 44.0 } else { card_h - 12.0 };
-        let rect = c.rect(24.0, 46.0, (card_w - 48.0).max(40.0), (body_bottom - 46.0).max(15.0));
+        // 正文紧贴标题下方，无嵌套底色；长内容超出卡高的部分在卡内滚动。
+        let body_bottom = if notice.session.is_some() { card_h - 40.0 } else { card_h - 13.0 };
+        let rect = c.rect(24.0, 36.0, (card_w - 48.0).max(40.0), (body_bottom - 36.0).max(15.0));
         let scroll_id = egui::Id::new(("plugin-notice-markdown", &notice.source, &notice.id));
         let mut ui = egui::Ui::new(c.ui.ctx().clone(), scroll_id, egui::UiBuilder::new()
             .max_rect(rect).layer_id(c.painter.layer_id()).style(c.ui.style().clone()));
@@ -418,7 +418,7 @@ impl App {
             draw_markdown(ui, body);
         });
         if notice.session.is_some() {
-            let open = button(c, card_w - 94.0, card_h - 32.0, 74.0, action_label(notice, status), "plugin-detail-open");
+            let open = button(c, card_w - 94.0, card_h - 30.0, 74.0, action_label(notice, status), "plugin-detail-open");
             if open {
                 let (source, id) = (notice.source.clone(), notice.id.clone());
                 self.open_plugin_notice(&source, &id, cmds);
@@ -431,8 +431,8 @@ impl App {
         let notice = notice_ui.detail.as_ref().unwrap();
         let offer = notice.interaction.as_ref().unwrap();
         let card_w = c.painter.clip_rect().width() / c.s;
-        let bottom_y = c.painter.clip_rect().height() / c.s - 32.0;
-        let body = c.rect(24.0, 46.0, (card_w - 48.0).max(40.0), (bottom_y - 50.0).max(15.0));
+        let bottom_y = c.painter.clip_rect().height() / c.s - 30.0;
+        let body = c.rect(24.0, 36.0, (card_w - 48.0).max(40.0), (bottom_y - 42.0).max(15.0));
         let id = egui::Id::new(("plugin-notice-interaction", &notice.source, &notice.id));
         let mut ui = egui::Ui::new(c.ui.ctx().clone(), id, egui::UiBuilder::new()
             .max_rect(body).layer_id(c.painter.layer_id()).style(c.ui.style().clone()));
@@ -703,19 +703,26 @@ mod tests {
         short.push_body = true;
         short.markdown = "一行就够的短正文".into();
         let short_h = detail_card_height(&ctx, &short, false, true);
-        assert!(short_h < 130.0, "短正文应收紧卡片高度：{short_h}");
+        assert_eq!(short_h, 91.0, "一行正文 + 底部按钮应收紧到 91：{short_h}");
 
         let mut long = notice("example.agent", "long");
         long.push_body = true;
         long.markdown = (0..40).map(|i| format!("第 {i} 行内容，长正文应封顶并在卡内滚动")).collect::<Vec<_>>().join("\n");
         let long_h = detail_card_height(&ctx, &long, false, true);
-        assert_eq!(long_h, DETAIL_HEIGHT, "长正文封顶到固定高度，卡内滚动");
+        assert_eq!(long_h, 196.0, "长正文按 8 行封顶，卡内滚动");
 
         let mut empty = notice("example.agent", "empty");
         empty.push_body = true;
         empty.markdown = String::new();
         let empty_h = detail_card_height(&ctx, &empty, false, true);
-        assert!(empty_h < 130.0, "无正文按占位文案收紧：{empty_h}");
+        assert_eq!(empty_h, 91.0, "无正文按占位文案一行收紧：{empty_h}");
+
+        let mut bare = notice("example.agent", "bare");
+        bare.push_body = true;
+        bare.session = None;
+        bare.markdown = "没有会话按钮的纯信息卡".into();
+        let bare_h = detail_card_height(&ctx, &bare, false, true);
+        assert_eq!(bare_h, 64.0, "无按钮的纯信息卡更紧凑：{bare_h}");
     }
 
     #[test]
