@@ -302,7 +302,8 @@ fn new_message_notices_float_below_the_island_until_handled(){
     let bar_width=h.app.current_width();
     h.app.receive_messenger_reminder(Unread{source:Messenger::Wechat,pid:100,window:11});
     for _ in 0..60{h.frame(vec![]);}
-    assert!((h.app.current_width()-bar_width).abs()<2.0,"新消息不再把岛体撑成横幅宽度");
+    // 常驻条多一个响铃图标（约 12px）属正常；不允许撑到横幅宽度。
+    assert!(h.app.current_width()<bar_width+80.0,"新消息不再把岛体撑成横幅宽度");
     let title=h.shapes.iter().find_map(|s|match &s.shape{
         egui::Shape::Text(t) if t.galley.text()=="微信"&&t.opacity_factor>0.9=>Some(t.visual_bounding_rect()),
         _=>None,

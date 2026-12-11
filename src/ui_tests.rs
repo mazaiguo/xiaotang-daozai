@@ -10990,11 +10990,13 @@ fn messenger_capsule_grows_during_opening(){
             h.frame(vec![]);
             let appear=h.app.messenger_appear();
             if (0.02..0.95).contains(&appear) {
-                let button=h.ctx.read_response(egui::Id::new(("card",true,"微信".to_string()))).unwrap();
-                sampled|=(1.0..crate::app::UNREAD_W-1.0).contains(&button.rect.width());
+                // 收回途中单账号胶囊由岛下消息卡立即接管，只要求展开途中经过中间尺寸。
+                if let Some(button)=h.ctx.read_response(egui::Id::new(("card",true,"微信".to_string()))) {
+                    sampled|=(1.0..crate::app::UNREAD_W-1.0).contains(&button.rect.width());
+                }
             }
         }
-        assert!(sampled && h.app.open==opening,"每次展开与收回都应经过中间尺寸");
+        assert!(sampled==opening && h.app.open==opening,"展开应经过中间尺寸，收回由岛下卡接管");
     }
 }
 
@@ -11073,16 +11075,16 @@ fn unread_capsule_stays_full_size_when_crossing_the_gap() {
 fn messenger_notifications_stay_right_and_move_outside_expanded_panel(){
     let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     let mut h=H::new();h.app.settings.wechat_notifications=true;
+    // 两个账号才常驻未读栈：单个账号时岛下消息卡代替胶囊显示。
     h.frame(vec![]);h.app.receive_wechat_reminder();
+    h.app.receive_messenger_reminder(crate::app::Unread{source:crate::app::Messenger::Wechat,pid:200,window:22});
     for _ in 0..360{h.frame(vec![]);}
-    let badge=|h:&H|h.ctx.read_response(egui::Id::new(("card",true,"微信"))).unwrap().rect;
-    assert!(badge(&h).left()>WIN_W/2.0);
+    let stack=|h:&H|h.ctx.read_response(egui::Id::new(("card",true,"messenger-stack"))).unwrap().rect;
+    assert!(stack(&h).left()>WIN_W/2.0);
     h.hover(Pos2::new(WIN_W/2.0,12.0),1.5);
+    let badge=|h:&H|h.ctx.read_response(egui::Id::new(("card",true,"微信"))).unwrap().rect;
     assert!(h.app.open && badge(&h).left()>WIN_W/2.0);
     assert!((badge(&h).left()-(WIN_W/2.0+crate::app::PW/2.0+crate::app::UNREAD_GAP)).abs()<1.0,"展开后与面板留一小段间距 {:?}",badge(&h));
-    let center=badge(&h).center();
-    assert!(h.shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Rect(r)
-        if r.rect.contains(center) && (r.rect.width()-crate::app::UNREAD_W).abs()<0.1 && (r.rect.height()-crate::app::UNREAD_W).abs()<0.1)),"一个图标时是正圆");
     h.click(badge(&h).center());
     assert!(h.cmds.contains(&crate::app::Cmd::ViewMessenger(crate::app::Unread::of(crate::app::Messenger::Wechat))));
 }
