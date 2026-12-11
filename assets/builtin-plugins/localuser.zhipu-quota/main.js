@@ -59,11 +59,13 @@ function resetAt(win) {
 function pad2(n) { return n < 10 ? "0" + n : String(n); }
 
 // "13:31 重置 · 约4时52分后"
+// 重置时刻固定按北京时间(UTC+8)显示:插件运行环境的本地时区不一定是东八区,
+// 先把 epoch 平移 8 小时再用 UTC 取值,得到北京墙上时间。
 function fmtReset(win) {
   var epoch = resetAt(win);
   if (!epoch) return "";
-  var d = new Date(epoch * 1000);
-  var hm = pad2(d.getHours()) + ":" + pad2(d.getMinutes());
+  var d = new Date(epoch * 1000 + 8 * 3600 * 1000);
+  var hm = pad2(d.getUTCHours()) + ":" + pad2(d.getUTCMinutes());
   var sec = epoch - Math.floor(Date.now() / 1000);
   var rel = "";
   if (sec > 0) {
