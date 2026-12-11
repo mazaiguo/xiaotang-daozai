@@ -3497,7 +3497,8 @@ impl App {
                 self.health_card_revealed=Some((kind,self.t));
             }
             let e=(self.t-self.health_card_revealed.map_or(a.at,|(_,at)|at)) as f32;
-            let mut rect=self.below_island_rect(win,panel,crate::extras::BELOW_CARD_W,crate::extras::BELOW_CARD_H);
+            let (card_w,card_h)=crate::extras::health_card_size(&ctx,&a);
+            let mut rect=self.below_island_rect(win,panel,card_w,card_h);
             // 上面的内容卡或消息卡也浮在岛下时，健康卡再往下错开一层。
             for upper in [below_detail_rect,below_messenger_rect].into_iter().flatten() {
                 let gap=upper.height()+6.0;

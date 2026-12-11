@@ -6,11 +6,9 @@ use crate::theme::{self, size, W};
 use eframe::egui::{self, Color32, Rect};
 use std::borrow::Cow;
 
-/// 岛下常驻提醒卡的尺寸（健康提醒与新消息卡共用同一卡片样式）。
+/// 岛下常驻提醒卡的宽度（内容卡与健康卡尺寸计算的下限基准）。
 pub(crate) const BELOW_CARD_W: f32 = 360.0;
-pub(crate) const BELOW_CARD_H: f32 = 100.0;
-/// 岛下新消息卡：图标、标题、正文预览与按钮一行放完，高 44，
-/// 宽随标题与正文自适应（320–540），正文超宽时截断。
+/// 岛下浮卡（消息卡与健康卡）的单行高度：图标、标题、正文与按钮一行放完。
 pub(crate) const MESSENGER_CARD_H: f32 = 44.0;
 
 /// 岛下新消息卡的尺寸：标题与正文一行能放下时按内容收宽，放不下截断到上限。
@@ -24,6 +22,20 @@ pub(crate) fn messenger_card_size(ctx:&eframe::egui::Context,a:&Alert)->(f32,f32
     let title_w=measure(&title,12.0,W::Semibold).min(270.0);
     let body=a.display_body().lines().next().unwrap_or_default().to_owned();
     let width=(38.0+title_w+10.0+measure(&body,10.5,W::Regular)+10.0+buttons+14.0).clamp(320.0,540.0);
+    (width,MESSENGER_CARD_H)
+}
+
+/// 岛下健康提醒卡的尺寸：单行通知条，宽随标题、正文与两个按钮自适应（320–540）。
+pub(crate) fn health_card_size(ctx:&eframe::egui::Context,a:&Alert)->(f32,f32) {
+    let measure=|text:&str,size:f32,weight:W|
+        ctx.fonts(|fonts|fonts.layout(text.to_owned(),theme::font(size,weight),theme::WHITE,f32::INFINITY)).size().x;
+    let know=crate::tr!("知道了", "Got it");
+    let action=if a.health()==Some(HealthReminder::Water){crate::tr!("喝一口", "Log Drink")}else{crate::tr!("起身了", "Stood Up")};
+    let buttons=measure(know,10.5,W::Semibold)+22.0+8.0+measure(action,10.5,W::Semibold)+22.0;
+    let title=a.display_title();
+    let title_w=measure(&title,12.0,W::Semibold).min(240.0);
+    let body=a.display_body().lines().next().unwrap_or_default().to_owned();
+    let width=(38.0+title_w+10.0+measure(&body,10.5,W::Regular)+10.0+buttons+8.0+40.0).clamp(320.0,540.0);
     (width,MESSENGER_CARD_H)
 }
 
@@ -1059,25 +1071,36 @@ impl App {
             cmds.push(Cmd::ViewMessenger(a.unread.unwrap_or_else(||self.latest_unread(source))));
         }
     }
-    /// 岛下常驻的健康提醒卡，参照消息提示的卡片样式：
-    /// 图标与标题在顶行、正文居中、确认按钮沉底，右上角「✕」供人工关闭。
+    /// 岛下常驻的健康提醒卡，单行通知条样式：
+    /// 图标、标题、正文预览、「知道了」与动作按钮一行放完，右上角「✕」只收起不确认。
     pub(crate) fn draw_health_card(&mut self,c:&Card,a:&Alert,kind:HealthReminder){
-        notice_icon(c,24.0,27.0,a);
-        c.centered_text(46.0,27.0,&c.fit(a.display_title(),12.0,W::Semibold,248.0),12.0,W::Semibold,theme::WHITE,H::Left);
-        if crate::paint::close_button(c,334.0,27.0,"health-card-close"){
-            self.dismiss_health_card();
-            return;
-        }
-        c.centered_text(24.0,54.0,&c.fit(&a.display_body(),10.5,W::Regular,312.0),10.5,W::Regular,theme::GRAY,H::Left);
-        if notice_button(c,186.0,72.0,74.0,crate::tr!("知道了", "Got it"),"health-card-confirm"){
+        let card_w=c.painter.clip_rect().width()/c.s;
+        let cy=MESSENGER_CARD_H/2.0;
+        notice_icon(c,22.0,cy,a);
+        // 按钮宽随文字收紧：「知道了」在左、动作按钮挨着它，最右「✕」人工收起。
+        let know=crate::tr!("知道了", "Got it");
+        let action=match kind{HealthReminder::Water=>crate::tr!("喝一口", "Log Drink"),HealthReminder::Sit=>crate::tr!("起身了", "Stood Up")};
+        let know_w=c.text_w(&know,10.5,W::Semibold)+22.0;
+        let action_w=c.text_w(&action,10.5,W::Semibold)+22.0;
+        let action_x=card_w-40.0-8.0-action_w;
+        let know_x=action_x-8.0-know_w;
+        let title=c.fit(a.display_title(),12.0,W::Semibold,(card_w*0.45).max(80.0));
+        let title_w=c.text_w(&title,12.0,W::Semibold);
+        c.centered_text(38.0,cy,&title,12.0,W::Semibold,theme::WHITE,H::Left);
+        let body_x=38.0+title_w+10.0;
+        let body=c.fit(&a.display_body(),10.5,W::Regular,(know_x-10.0-body_x).max(20.0));
+        c.centered_text(body_x,cy,&body,10.5,W::Regular,theme::GRAY,H::Left);
+        if notice_button(c,know_x,cy-10.0,know_w,&know,"health-card-confirm"){
             self.confirm_health_reminder(kind);
         }
-        let action=match kind{HealthReminder::Water=>crate::tr!("喝一口", "Log Drink"),HealthReminder::Sit=>crate::tr!("起身了", "Stood Up")};
-        if notice_button(c,266.0,72.0,74.0,action,"health-card-action"){
+        if notice_button(c,action_x,cy-10.0,action_w,&action,"health-card-action"){
             match kind {
                 HealthReminder::Water=>self.drink_water(),
                 HealthReminder::Sit=>self.stood_up(),
             }
+        }
+        if crate::paint::close_button(c,card_w-20.0,cy,"health-card-close"){
+            self.dismiss_health_card();
         }
     }
     /// v0.5.4：可交互音量条。样式参考 oyenza-studio（MIT）的 HUD 音量条：
