@@ -9,6 +9,8 @@ use std::borrow::Cow;
 /// 岛下常驻提醒卡的尺寸（健康提醒与新消息卡共用同一卡片样式）。
 pub(crate) const BELOW_CARD_W: f32 = 360.0;
 pub(crate) const BELOW_CARD_H: f32 = 100.0;
+/// 岛下新消息卡：图标、标题与按钮一行、正文预览第二行，比堆叠卡更矮。
+pub(crate) const MESSENGER_CARD_H: f32 = 60.0;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AlertSource {
@@ -1011,26 +1013,30 @@ impl App {
             self.discard_unread(unread);
         }
     }
-    /// 岛下常驻的新消息卡，参照消息提示的卡片样式：
-    /// 来源图标与名称在顶行、正文居中、「查看」「关闭」沉底，右上角「✕」人工收起。
+    /// 岛下常驻的新消息卡，两行紧凑样式：
+    /// 来源图标与名称、「查看」「关闭」按钮同行排布，正文预览排第二行。
     pub(crate) fn draw_messenger_card(&mut self,c:&Card,a:&Alert,cmds:&mut Vec<Cmd>){
         let source=a.messenger().or_else(||a.unread.map(|u|u.source))
             .unwrap_or(crate::app::Messenger::Wechat);
         let scale=source.adapter().icon_scale;
-        messenger_icon(&c.scaled(24.0,27.0,scale),24.0,27.0,source);
-        c.centered_text(46.0,27.0,&c.fit(a.display_title(),12.0,W::Semibold,262.0),12.0,W::Semibold,theme::WHITE,H::Left);
-        if crate::paint::close_button(c,334.0,27.0,("messenger-card-x",source as u8,a.unread.map_or(0,|u|u.pid))) {
+        messenger_icon(&c.scaled(24.0,19.0,scale),24.0,19.0,source);
+        // 按钮宽随文字收紧：「关闭」贴右缘、「查看」紧挨其左。
+        let view=crate::tr!("查看", "View");
+        let close=crate::tr!("关闭", "Close");
+        let close_w=c.text_w(&close,10.5,W::Semibold)+22.0;
+        let view_w=c.text_w(&view,10.5,W::Semibold)+22.0;
+        let close_x=BELOW_CARD_W-14.0-close_w;
+        let view_x=close_x-8.0-view_w;
+        c.centered_text(40.0,19.0,&c.fit(a.display_title(),12.0,W::Semibold,(view_x-10.0-40.0).max(60.0)),12.0,W::Semibold,theme::WHITE,H::Left);
+        // 按钮沿用横幅的 id：极简刘海与侧边停靠仍走横幅，同一时刻只有一处绘制。
+        if notice_button(c,close_x,9.0,close_w,&close,"messenger-dismiss") {
             self.dismiss_messenger_card(a);
             return;
         }
-        c.centered_text(24.0,54.0,&c.fit(&a.display_body(),10.5,W::Regular,312.0),10.5,W::Regular,theme::GRAY,H::Left);
-        // 按钮沿用横幅的 id：极简刘海与侧边停靠仍走横幅，同一时刻只有一处绘制。
-        if notice_button(c,186.0,72.0,74.0,crate::tr!("查看", "View"),"messenger-view") {
+        if notice_button(c,view_x,9.0,view_w,&view,"messenger-view") {
             cmds.push(Cmd::ViewMessenger(a.unread.unwrap_or_else(||self.latest_unread(source))));
         }
-        if notice_button(c,266.0,72.0,74.0,crate::tr!("关闭", "Close"),"messenger-dismiss") {
-            self.dismiss_messenger_card(a);
-        }
+        c.centered_text(40.0,41.0,&c.fit(&a.display_body(),10.5,W::Regular,BELOW_CARD_W-54.0),10.5,W::Regular,theme::GRAY,H::Left);
     }
     /// 岛下常驻的健康提醒卡，参照消息提示的卡片样式：
     /// 图标与标题在顶行、正文居中、确认按钮沉底，右上角「✕」供人工关闭。

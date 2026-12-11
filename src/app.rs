@@ -3462,7 +3462,7 @@ impl App {
                 self.messenger_card_revealed=key.map(|k|(k,self.t));
             }
             let e=(self.t-self.messenger_card_revealed.map_or(a.at,|(_,at)|at)) as f32;
-            let mut rect=self.below_island_rect(win,panel,crate::extras::BELOW_CARD_W,crate::extras::BELOW_CARD_H);
+            let mut rect=self.below_island_rect(win,panel,crate::extras::BELOW_CARD_W,crate::extras::MESSENGER_CARD_H);
             // 内容卡也浮在岛下时，消息卡错开到它下面。
             if let Some(detail)=below_detail_rect {
                 let gap=detail.height()+6.0;
