@@ -68,13 +68,15 @@ fn release_feedback_health_alerts_fire_after_global_mute_is_lifted() {
 #[test]
 fn health_badges_confirm_independently_and_do_not_record_water(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=due();
+    // 显式设定周期：默认值现为 1 分钟（便于验收），本测试需要完整周期语义。
+    h.app.settings.water_minutes=45;h.app.settings.sit_minutes=60;
     click_badge(&mut h,"water");
     assert_eq!(h.app.water.drunk_ml,0,"点击常驻只确认，不记录喝水量");
     assert!((h.app.last_reminder-h.t).abs()<0.1);
     h.hover(H::local(280.0,80.0),1.0);
     click_badge(&mut h,"sit");
     assert_eq!(h.app.sat_minutes(),0);
-    assert!((h.app.sit_due()-h.t-3600.0).abs()<0.1);
+    assert!((h.app.sit_due()-h.t-h.app.settings.sit_minutes as f64*60.0).abs()<0.1);
     let alerts=h.app.history.len();
     h.cursor=None;h.t+=44.0*60.0;h.frame(vec![]);assert_eq!(h.app.history.len(),alerts);
     h.t+=61.0;h.frame(vec![]);assert!(h.app.history.len()>alerts,"确认后再完整计时到点提醒");
@@ -162,7 +164,7 @@ fn health_cards_stay_below_the_island_until_manually_closed(){
     // 点卡片本身或其他地方都不收起，必须点按钮或右上角「✕」。
     h.click_text("喝水时间到了");
     assert_eq!(h.app.health_card_kind(),Some(crate::extras::HealthReminder::Water),"点击卡片文字不收起卡片");
-    let close=h.ctx.read_response(egui::Id::new(("card",true,"health-card-close"))).expect("卡片右上角必须有关闭按钮").rect;
+    let close=h.ctx.read_response(egui::Id::new(("card",true,"health-card-close-water"))).expect("卡片右上角必须有关闭按钮").rect;
     h.hover(close.center(),0.5);h.click(close.center());
     assert!(h.app.health_card_kind().is_none(),"「✕」人工关闭收起卡片");
     // ✕ 视为确认本次提醒：待处理清空、计时重置，下个周期到点照常再提醒，不会被残留状态卡住。
@@ -173,16 +175,20 @@ fn health_cards_stay_below_the_island_until_manually_closed(){
 }
 
 #[test]
-fn queued_health_cards_show_one_by_one_after_each_is_handled(){
+fn queued_health_cards_stack_below_each_other_until_handled(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();
     for _ in 0..30{h.frame(vec![]);}
     h.app.alert("喝水时间到了","喝点水吧",2,false);
     h.app.alert(crate::app::SIT_TITLE,"起来走走",2,false);
     for _ in 0..60{h.frame(vec![]);}
-    assert_eq!(h.app.health_card_kind(),Some(crate::extras::HealthReminder::Water),"同时到点先显示先到的提醒");
+    // 两张卡同时展示：喝水在上、起身错开到下面，各自独立确认。
+    assert_eq!(h.app.health_card_kind(),Some(crate::extras::HealthReminder::Water),"队首喝水卡照常可见");
+    assert_eq!(h.app.health_pending,[true,true],"两张卡的待处理同时保留");
+    let water_top=h.ctx.read_response(egui::Id::new(("card",true,"health-card-confirm-water"))).map(|r|r.rect);
+    assert!(water_top.is_some(),"喝水卡的确认按钮可见");
     h.click_text("知道了");
-    assert_eq!(h.app.health_card_kind(),Some(crate::extras::HealthReminder::Sit),"处理完一张接着显示下一张");
-    assert!(!h.app.health_pending[0]&&h.app.health_pending[1],"只确认了喝水");
+    assert!(!h.app.health_pending[0]&&h.app.health_pending[1],"只确认了喝水，起身卡仍在下方");
+    assert_eq!(h.app.health_card_kind(),Some(crate::extras::HealthReminder::Sit),"只剩起身卡继续显示");
     for _ in 0..30{h.frame(vec![]);}
     h.click_text("起身了");
     assert!(h.app.health_card_kind().is_none());
@@ -253,9 +259,11 @@ fn health_fullscreen_with_hide_disabled_keeps_normal_reminders(){
 #[test]
 fn health_settings_support_direct_input_and_preserve_pending_reminders(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=due();
+    // 显式设定周期：默认值现为 1 分钟（便于验收），本测试需要固定基准值。
+    h.app.settings.water_minutes=45;h.app.settings.sit_minutes=60;
     h.app.open_settings_category(1);h.hover(H::local(300.0,60.0),1.0);
     let timers=(h.app.last_reminder,h.app.sit_start);
-    for (label,input,expected) in [("45 分钟","37",37),("37 分钟","999",180),("180 分钟","0",5),("5 分钟","abc",5)]{
+    for (label,input,expected) in [("45 分钟","37",37),("37 分钟","999",180),("180 分钟","0",1),("1 分钟","abc",1)]{
         h.cmds.clear();h.click_text(label);h.frame(vec![]);
         assert!(h.app.is_editing(),"健康时长应支持单击输入");
         assert!(h.cmds.contains(&crate::app::Cmd::Focus),"输入时应取得原生键盘焦点");
@@ -264,7 +272,7 @@ fn health_settings_support_direct_input_and_preserve_pending_reminders(){
         assert_eq!(crate::model::Settings::load().water_minutes,expected);
         assert!(!h.app.is_editing());
     }
-    h.click_text("5 分钟");h.frame(vec![]);h.frame(vec![egui::Event::Text("50".into())]);
+    h.click_text("1 分钟");h.frame(vec![]);h.frame(vec![egui::Event::Text("50".into())]);
     h.click(H::local(357.0,89.0));h.frame(vec![]);
     assert_eq!(crate::model::Settings::load().water_minutes,55,"加号应先保存手输值，再增加五分钟");
     h.click_text("55 分钟");h.frame(vec![]);h.frame(vec![egui::Event::Text("40".into())]);

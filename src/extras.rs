@@ -392,6 +392,7 @@ impl App {
         match kind {HealthReminder::Water=>self.last_reminder=self.t,HealthReminder::Sit=>self.sit_start=self.t}
         self.alerts.retain(|a|a.health()!=Some(kind));
         self.health_cards.retain(|card|card.health()!=Some(kind));
+        self.health_card_revealed.retain(|(shown,_)|*shown!=kind);
         if self.notice.as_ref().is_some_and(|a|a.health()==Some(kind)){self.notice=None;}
         if self.hud_notice.as_ref().is_some_and(|a|a.health()==Some(kind)){self.hud_notice=None;}
     }
@@ -822,7 +823,7 @@ impl App {
         self.health_cards.retain(&allowed);
         self.messenger_cards.retain(&allowed);
         if !self.settings.notifications { self.health_cards.clear(); }
-        if self.health_cards.is_empty() { self.health_card_revealed=None; }
+        if self.health_cards.is_empty() { self.health_card_revealed.clear(); }
         // 新消息卡跟随未读状态：账号已查看或退出即收卡，窗口更新时换新的提醒内容。
         self.messenger_cards.retain(|card| card.unread.is_some_and(|u|
             self.pending_messengers.iter().any(|pending| pending.source==u.source && pending.pid==u.pid)));
@@ -1088,22 +1089,27 @@ impl App {
         let action_w=c.text_w(&action,10.5,W::Semibold)+22.0;
         let action_x=card_w-40.0-8.0-action_w;
         let know_x=action_x-8.0-know_w;
+        // 多张健康卡可能同时展示，控件 id 按类型区分，避免互相覆盖响应。
+        let (confirm_id,action_id,close_id)=match kind {
+            HealthReminder::Water=>("health-card-confirm-water","health-card-action-water","health-card-close-water"),
+            HealthReminder::Sit=>("health-card-confirm-sit","health-card-action-sit","health-card-close-sit"),
+        };
         let title=c.fit(a.display_title(),12.0,W::Semibold,(card_w*0.45).max(80.0));
         let title_w=c.text_w(&title,12.0,W::Semibold);
         c.centered_text(38.0,cy,&title,12.0,W::Semibold,theme::WHITE,H::Left);
         let body_x=38.0+title_w+10.0;
         let body=c.fit(&a.display_body(),10.5,W::Regular,(know_x-10.0-body_x).max(20.0));
         c.centered_text(body_x,cy,&body,10.5,W::Regular,theme::GRAY,H::Left);
-        if notice_button(c,know_x,cy-10.0,know_w,&know,"health-card-confirm"){
+        if notice_button(c,know_x,cy-10.0,know_w,&know,confirm_id){
             self.confirm_health_reminder(kind);
         }
-        if notice_button(c,action_x,cy-10.0,action_w,&action,"health-card-action"){
+        if notice_button(c,action_x,cy-10.0,action_w,&action,action_id){
             match kind {
                 HealthReminder::Water=>self.drink_water(),
                 HealthReminder::Sit=>self.stood_up(),
             }
         }
-        if crate::paint::close_button(c,card_w-20.0,cy,"health-card-close"){
+        if crate::paint::close_button(c,card_w-20.0,cy,close_id){
             // ✕ 视为确认本次提醒：关闭卡片并重置计时，下个周期到点再提醒，避免待处理状态把后续提醒全部卡住。
             self.confirm_health_reminder(kind);
         }
@@ -1587,24 +1593,24 @@ impl App {
                         let value=match i {
                             0=>egui::DragValue::new(&mut liters).range(0.5..=6.0).speed(0.25).suffix(" L").min_decimals(1).max_decimals(2),
                             1=>egui::DragValue::new(&mut self.settings.serving_ml).range(50..=1000).speed(50.0).suffix(" ml"),
-                            _=>egui::DragValue::new(&mut self.settings.water_minutes).range(5..=180).speed(5.0).suffix(crate::tr!(" 分钟", " min")),
+                            _=>egui::DragValue::new(&mut self.settings.water_minutes).range(1..=180).speed(5.0).suffix(crate::tr!(" 分钟", " min")),
                         };
                         let (d,field)=stepper(&wc,370.0,row_y(i),value,&format!("water-{i}"));
                         if field.gained_focus(){self.pending.push(Cmd::Focus);}self.settings_editing|=field.has_focus();
                         match i {
                             0=>{self.water.goal_ml=((liters*1000.0).round() as i32+d*250).clamp(500,6000) as u32;if self.water.goal_ml!=goal{self.water.save();}}
                             1=>self.settings.serving_ml=(self.settings.serving_ml as i32+d*50).clamp(50,1000) as u32,
-                            _=>self.settings.water_minutes=(self.settings.water_minutes as i32+d*5).clamp(5,180) as u32,
+                            _=>self.settings.water_minutes=(self.settings.water_minutes as i32+d*5).clamp(1,180) as u32,
                         }
                     }
                 }
                 if sv>0.01{
                     let sc=c.faded(sv);let sc=if self.sit_mode{sc}else{sc.ghost()};
                     sc.text(44.0,row_y(0)+13.0,crate::tr!("坐满多久提醒", "Sitting Limit"),10.5,W::Regular,theme::GRAY,H::Left);
-                    let value=egui::DragValue::new(&mut self.settings.sit_minutes).range(15..=180).speed(5.0).suffix(crate::tr!(" 分钟", " min"));
+                    let value=egui::DragValue::new(&mut self.settings.sit_minutes).range(1..=180).speed(5.0).suffix(crate::tr!(" 分钟", " min"));
                     let (d,field)=stepper(&sc,370.0,row_y(0),value,"sit");
                     if field.gained_focus(){self.pending.push(Cmd::Focus);}self.settings_editing|=field.has_focus();
-                    if d!=0{self.settings.sit_minutes=(self.settings.sit_minutes as i32+d*5).clamp(15,180) as u32;}
+                    if d!=0{self.settings.sit_minutes=(self.settings.sit_minutes as i32+d*5).clamp(1,180) as u32;}
                     sc.text(44.0,row_y(1)+13.0,crate::tr!("专注计时进行中不打扰，专注结束后再提醒", "Alerts resume after the focus timer ends."),10.5,W::Regular,theme::GRAY,H::Left);
                     sc.text(44.0,row_y(2)+13.0,crate::tr!("提醒后常驻，点击确认或起身后重新计时", "Dismiss the alert or stand up to reset the timer."),10.5,W::Regular,theme::GRAY,H::Left);
                 }
@@ -3448,7 +3454,7 @@ impl App {
                                 setting_row(ui,crate::tr!("喝水提醒", "Hydration Alerts"),crate::tr!("确认或喝水后重新计时；达标后停止提醒", "Dismiss or log a drink to reset the timer. Alerts stop once you reach your goal."),&mut self.water.remind);
                                 if self.water.remind!=old_remind{self.water.save();self.confirm_health_reminder(HealthReminder::Water);}
                                 ui.add_enabled_ui(self.water.remind,|ui|{
-                                    setting_number(ui,crate::tr!("提醒间隔", "Interval"),&mut self.settings.water_minutes,5,180,crate::tr!(" 分钟", " min"),1.0);
+                                    setting_number(ui,crate::tr!("提醒间隔", "Interval"),&mut self.settings.water_minutes,1,180,crate::tr!(" 分钟", " min"),1.0);
                                     setting_number(ui,crate::tr!("每次记录", "Serving Size"),&mut self.settings.serving_ml,50,1000," ml",25.0);
                                     if setting_number(ui,crate::tr!("每日目标", "Daily Goal"),&mut self.water.goal_ml,500,6000," ml",50.0){self.water.save();}
                                 });
@@ -3457,7 +3463,7 @@ impl App {
                                 setting_row(ui,crate::tr!("久坐提醒", "Stand-up Alerts"),crate::tr!("确认提醒或点「起身了」后重新计时", "Dismiss the alert or select Stood Up to reset the timer"),&mut self.settings.sit_remind);
                                 if self.settings.sit_remind!=old_sit {self.confirm_health_reminder(HealthReminder::Sit);}
                                 ui.add_enabled_ui(self.settings.sit_remind,|ui|{
-                                    setting_number(ui,crate::tr!("久坐时长", "Sitting Limit"),&mut self.settings.sit_minutes,15,180,crate::tr!(" 分钟", " min"),1.0);
+                                    setting_number(ui,crate::tr!("久坐时长", "Sitting Limit"),&mut self.settings.sit_minutes,1,180,crate::tr!(" 分钟", " min"),1.0);
                                 });
                                 ui.separator();
                                 // 提醒时段与午休对喝水和久坐都生效。

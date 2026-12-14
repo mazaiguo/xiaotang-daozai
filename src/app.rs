@@ -1108,7 +1108,7 @@ pub struct App {
     /// 喝水/起身提醒在岛下弹出的常驻卡片：不随横幅时长消失，等人工确认或关闭。
     pub(crate) health_cards: std::collections::VecDeque<Alert>,
     /// 岛下当前显示的卡片与其开始显示的时刻（换卡时重新做下滑淡入）。
-    pub(crate) health_card_revealed: Option<(HealthReminder, f64)>,
+    pub(crate) health_card_revealed: Vec<(HealthReminder, f64)>,
     /// 新消息提醒（微信/QQ/企业微信/飞书/钉钉）在岛下弹出的常驻卡片，按账号排队。
     pub(crate) messenger_cards: std::collections::VecDeque<Alert>,
     /// 岛下当前显示的新消息卡与其开始显示的时刻（换卡时重新做下滑淡入）。
@@ -1368,7 +1368,7 @@ impl App {
             island_hotkey_error: false,
             forced_open_until:0.0, settings_open:false, settings_window:std::sync::Arc::new(std::sync::Mutex::new(crate::settings_window::State::load())), displays:Vec::new(), browser_at_top:false, browser_minimal_active:false, glass_tint:0.0, fluid:Default::default(), fluid_origin:Pos2::ZERO, fluid_art:None, fluid_title:String::new(), screen:None, horizontal_width:WIN_W, settings_focus_requested:false, settings_tab:0, settings_category:0, messenger_statuses:Default::default(), notification_apps:model::NotificationApps::load(), subpage:None, task_dialog:None,
             listener_status: crate::tr!("尚未连接", "Not connected").into(),
-            notification_bell_until: 0.0, notification_bell_at: -10.0, notice: None, hud_notice: None, hud_alpha: 0.0, health_cards: Default::default(), health_card_revealed: None, messenger_cards: Default::default(), messenger_card_revealed: None, notice_width:Spring::new(0.0,CLOSE.0,CLOSE.1), notice_details:false, pending_messengers:Vec::new(), messenger_scroll:0.0, alerts: Default::default(), history: Default::default(), pending: vec![],
+            notification_bell_until: 0.0, notification_bell_at: -10.0, notice: None, hud_notice: None, hud_alpha: 0.0, health_cards: Default::default(), health_card_revealed: Vec::new(), messenger_cards: Default::default(), messenger_card_revealed: None, notice_width:Spring::new(0.0,CLOSE.0,CLOSE.1), notice_details:false, pending_messengers:Vec::new(), messenger_scroll:0.0, alerts: Default::default(), history: Default::default(), pending: vec![],
             #[cfg(windows)]
             plugin_notice_ui: Default::default(),
             #[cfg(windows)]
@@ -3525,18 +3525,22 @@ impl App {
                 below_messenger_rect=Some(rect);
             }
         }
-        // 健康提醒（喝水/起身）浮在岛下：卡片常驻，直到人工确认或关闭，出现时下滑淡入。
-        let mut below_health_rect:Option<Rect>=None;
-        if let Some(kind)=self.health_card_kind() {
-            let a=self.health_cards.front().cloned().unwrap();
-            if self.health_card_revealed.as_ref().is_none_or(|(shown,_)|*shown!=kind) {
-                self.health_card_revealed=Some((kind,self.t));
-            }
-            let e=(self.t-self.health_card_revealed.map_or(a.at,|(_,at)|at)) as f32;
+        // 健康提醒（喝水/起身）浮在岛下：全部同时展示并逐张往下错开，直到人工确认或关闭，出现时下滑淡入。
+        let mut below_health_rects:Vec<Rect>=Vec::new();
+        let mut upper_rects:Vec<Rect>=[below_detail_rect,below_messenger_rect].into_iter().flatten().collect();
+        let cards:Vec<crate::extras::Alert>=self.health_cards.iter().cloned().collect();
+        for a in cards {
+            let Some(kind)=a.health() else {continue;};
+            // 每张卡按类型记录首次显示时刻，出现时下滑淡入。
+            let revealed=match self.health_card_revealed.iter().find(|(shown,_)|*shown==kind) {
+                Some((_,at))=>*at,
+                None=>{self.health_card_revealed.push((kind,self.t));self.t}
+            };
+            let e=(self.t-revealed) as f32;
             let (card_w,card_h)=crate::extras::health_card_size(&ctx,&a);
             let mut rect=self.below_island_rect(win,panel,card_w,card_h);
-            // 上面的内容卡或消息卡也浮在岛下时，健康卡再往下错开一层。
-            for upper in [below_detail_rect,below_messenger_rect].into_iter().flatten() {
+            // 上面的内容卡、消息卡和前面的健康卡都在岛下时，这张卡继续往下错开。
+            for upper in upper_rects.iter() {
                 let gap=upper.height()+6.0;
                 rect=rect.translate(Vec2::new(0.0,if bottom {-gap}else{gap}));
             }
@@ -3557,7 +3561,8 @@ impl App {
                 let c=if interactive {c}else{c.ghost()};
                 self.draw_health_card(&c,&a,kind);
                 if interactive {top_bar_notice=Some(rect.intersect(ui.max_rect()));}
-                below_health_rect=Some(rect);
+                upper_rects.push(rect);
+                below_health_rects.push(rect);
             }
         }
         if !plugin_notice_detail && reveal > 0.9 && self.page == TODO_PAGE && self.page_e() > 0.25 {
@@ -3600,7 +3605,7 @@ impl App {
         if let Some(rect)=notice_shape {region=region.union(rect.expand2(Vec2::new(12.0,8.0)));}
         if let Some(rect)=notice_details {region=region.union(rect.expand(12.0));}
         if let Some(rect)=below_messenger_rect {region=region.union(rect.expand2(Vec2::new(12.0,8.0)));}
-        if let Some(rect)=below_health_rect {region=region.union(rect.expand2(Vec2::new(12.0,8.0)));}
+        for rect in &below_health_rects {region=region.union(rect.expand2(Vec2::new(12.0,8.0)));}
         if let Some(rect)=below_detail_rect {region=region.union(rect.expand(12.0));}
         // 胶囊上方留空的那一小条也要在窗口区域内，阴影才不会被截断。
         if pill && bottom {region.max.y=win.bottom();} else if pill && !side {region.min.y=region.min.y.min(win.top());}
@@ -3634,7 +3639,7 @@ impl App {
             }
             if let Some(r)=floating_toast {shapes.push(GlassShape::Round(rel(r),11.0));}
             if let Some(r)=below_messenger_rect {shapes.push(GlassShape::Round(rel(r),14.0));}
-            if let Some(r)=below_health_rect {shapes.push(GlassShape::Round(rel(r),14.0));}
+            for r in &below_health_rects {shapes.push(GlassShape::Round(rel(*r),14.0));}
             if let Some(r)=below_detail_rect {shapes.push(GlassShape::Round(rel(r),14.0));}
             shapes.extend(tooltips.iter().map(|r|GlassShape::Round(rel(*r),6.0)));
             shapes
@@ -3774,8 +3779,8 @@ impl App {
             page_scroll_area:self.page_scroll_area.or(canvas_scroll).map(rel),
             watch_outside_hover:opening_area_hovered && !inside,
             click_through: minimal_strip && !self.open && self.position_drag.is_none(),
-            notice_hit:notice_shape.into_iter().chain(notice_details).chain(below_messenger_rect).chain(below_health_rect).chain(below_detail_rect).chain(messenger_rect).chain(self.shelf_menu_rect).reduce(|a,b|a.union(b)).map(rel),
-            top_bar_notice:top_bar_notice.into_iter().chain(notice_details.map(|r|r.intersect(ui.max_rect()))).chain(below_messenger_rect).chain(below_health_rect).chain(below_detail_rect).filter(|r|r.is_positive()).reduce(|a,b|a.union(b)).map(rel),
+            notice_hit:notice_shape.into_iter().chain(notice_details).chain(below_messenger_rect).chain(below_health_rects.iter().copied()).chain(below_detail_rect).chain(messenger_rect).chain(self.shelf_menu_rect).reduce(|a,b|a.union(b)).map(rel),
+            top_bar_notice:top_bar_notice.into_iter().chain(notice_details.map(|r|r.intersect(ui.max_rect()))).chain(below_messenger_rect).chain(below_health_rects.iter().copied()).chain(below_detail_rect).filter(|r|r.is_positive()).reduce(|a,b|a.union(b)).map(rel),
             file_drop_zone,
             expanded: self.open,
             editing,
