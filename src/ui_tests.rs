@@ -5548,7 +5548,7 @@ fn shelf_drop_distinguishes_new_duplicate_and_missing_files() {
 }
 #[test]
 fn reminders_are_visible_while_collapsed_and_can_be_disabled(){
-    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();h.frame(vec![]);
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();h.app.settings.water_minutes=45;h.app.settings.sit_minutes=60;h.frame(vec![]);
     h.t+=2701.0;h.frame(vec![]);assert!(h.app.notice.is_some());assert!(h.cmds.iter().any(|c|matches!(c,crate::app::Cmd::Notify(t,..)if t.contains("喝水"))));
     h.app.water.remind=false;h.app.settings.sit_remind=false;h.app.notice=None;h.cmds.clear();h.t+=2800.0;h.frame(vec![]);assert!(h.app.notice.is_none());
 }
@@ -9498,7 +9498,7 @@ fn settings_theme_follows_system_and_preserves_island_style() {
                     let pairs:&[(&str,&str)]=match tab {
                         1=>&[("时间偏移","0.35 秒")],
                         2=>&[("专注","25 分钟"),("休息","5 分钟")],
-                        3=>&[("每日目标","2000 ml"),("每次记录","250 ml"),("提醒间隔","45 分钟"),("提醒时段","9 时")],
+                        3=>&[("每日目标","2000 ml"),("每次记录","250 ml"),("提醒间隔","1 分钟"),("提醒时段","9 时")],
                         7=>&[("邮箱","输入邮箱地址"),("授权码","输入邮箱授权码")],
                         8=>&[("会议提前","15 分钟"),("用户名","输入用户名或粘贴账号信息"),("密码","输入平台生成的密码")],
                         11=>&[("服务","Codex"),("备注","例如：个人、工作、备用"),("选择该账号的登录文件","选择…")],
@@ -10050,8 +10050,10 @@ fn avoidance_picker_add_remove_and_save() {
 #[test]
 fn six_minutes_without_interaction_do_not_restart_static_animation_or_grow_textures(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();
-    h.app.settings.pet=false;h.app.water.remind=false;
+    h.app.settings.pet=false;
     for _ in 0..120{h.frame(vec![]);}
+    // 首帧会触发跨日重载 Water 状态，喝水提醒开关要在预热之后再关，防止被重载冲掉。
+    h.app.water.remind=false;h.app.settings.sit_remind=false;
     let textures=h.ctx.tex_manager().read().num_allocated();
     for second in 3..=363 {
         h.t=second as f64;h.system_idle=Some(second as f64);h.frame(vec![]);
@@ -11406,10 +11408,13 @@ fn qq_bound_notices_open_their_original_account_and_clear_independently(){
     assert_eq!(h.app.pending_messengers,[a,b]);
     for _ in 0..45{h.frame(vec![]);}
     assert!(!h.app.open);
-    let hit=h.top_bar_notice.expect("收起态的消息横幅应提供置顶命中区");
-    for id in ["messenger-view","messenger-dismiss"] {
-        let button=h.ctx.read_response(egui::Id::new(("card",true,id))).expect("横幅按钮应可点击");
-        assert!(hit.contains_rect(button.interact_rect),"{id} 应位于通知命中区内");
+    let hit=h.top_bar_notice.expect("收起态的岛下消息卡应提供置顶命中区");
+    for unread in [a,b] {
+        let tag=format!("{}-{}",unread.source.name(),unread.pid);
+        for id in [format!("messenger-view-{tag}"),format!("messenger-dismiss-{tag}")] {
+            let button=h.ctx.read_response(egui::Id::new(("card",true,id.clone()))).expect("消息卡按钮应可点击");
+            assert!(hit.contains_rect(button.interact_rect),"{id} 应位于通知命中区内");
+        }
     }
     h.click_text("查看");assert!(h.cmds.contains(&Cmd::ViewMessenger(a)),"横幅应打开它自己的账号，不能取最近新增的另一个账号");
     h.app.viewed_client(Messenger::Qq,200);h.frame(vec![]);

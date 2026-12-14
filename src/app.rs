@@ -1111,8 +1111,8 @@ pub struct App {
     pub(crate) health_card_revealed: Vec<(HealthReminder, f64)>,
     /// 新消息提醒（微信/QQ/企业微信/飞书/钉钉）在岛下弹出的常驻卡片，按账号排队。
     pub(crate) messenger_cards: std::collections::VecDeque<Alert>,
-    /// 岛下当前显示的新消息卡与其开始显示的时刻（换卡时重新做下滑淡入）。
-    pub(crate) messenger_card_revealed: Option<((crate::messenger::Messenger, u32), f64)>,
+    /// 岛下同时展示的新消息卡与各自开始显示的时刻（按来源+窗口记录，出现时做下滑淡入）。
+    pub(crate) messenger_card_revealed: Vec<(Option<(crate::messenger::Messenger, u32)>, f64)>,
     notice_width: Spring,
     notice_details: bool,
     pub pending_messengers:Vec<Unread>,
@@ -1368,7 +1368,7 @@ impl App {
             island_hotkey_error: false,
             forced_open_until:0.0, settings_open:false, settings_window:std::sync::Arc::new(std::sync::Mutex::new(crate::settings_window::State::load())), displays:Vec::new(), browser_at_top:false, browser_minimal_active:false, glass_tint:0.0, fluid:Default::default(), fluid_origin:Pos2::ZERO, fluid_art:None, fluid_title:String::new(), screen:None, horizontal_width:WIN_W, settings_focus_requested:false, settings_tab:0, settings_category:0, messenger_statuses:Default::default(), notification_apps:model::NotificationApps::load(), subpage:None, task_dialog:None,
             listener_status: crate::tr!("尚未连接", "Not connected").into(),
-            notification_bell_until: 0.0, notification_bell_at: -10.0, notice: None, hud_notice: None, hud_alpha: 0.0, health_cards: Default::default(), health_card_revealed: Vec::new(), messenger_cards: Default::default(), messenger_card_revealed: None, notice_width:Spring::new(0.0,CLOSE.0,CLOSE.1), notice_details:false, pending_messengers:Vec::new(), messenger_scroll:0.0, alerts: Default::default(), history: Default::default(), pending: vec![],
+            notification_bell_until: 0.0, notification_bell_at: -10.0, notice: None, hud_notice: None, hud_alpha: 0.0, health_cards: Default::default(), health_card_revealed: Vec::new(), messenger_cards: Default::default(), messenger_card_revealed: Vec::new(), notice_width:Spring::new(0.0,CLOSE.0,CLOSE.1), notice_details:false, pending_messengers:Vec::new(), messenger_scroll:0.0, alerts: Default::default(), history: Default::default(), pending: vec![],
             #[cfg(windows)]
             plugin_notice_ui: Default::default(),
             #[cfg(windows)]
@@ -3490,44 +3490,52 @@ impl App {
             } else {origin};
             self.toast_layer(&Card::new(ui,toast_origin,win),if bottom {-36.0}else{h+8.0})
         }else{None};
-        // 新消息卡（微信/QQ/企业微信/飞书/钉钉）浮在岛下：常驻，直到查看或人工关闭。
-        let mut below_messenger_rect:Option<Rect>=None;
-        if let Some(a)=self.messenger_card().cloned() {
-            let key=a.unread.map(|u|(u.source,u.pid));
-            if self.messenger_card_revealed.as_ref().is_none_or(|(shown,_)|Some(*shown)!=key) {
-                self.messenger_card_revealed=key.map(|k|(k,self.t));
-            }
-            let e=(self.t-self.messenger_card_revealed.map_or(a.at,|(_,at)|at)) as f32;
-            let (card_w,card_h)=crate::extras::messenger_card_size(&ctx,&a);
-            let mut rect=self.below_island_rect(win,panel,card_w,card_h);
-            // 内容卡也浮在岛下时，消息卡错开到它下面。
-            if let Some(detail)=below_detail_rect {
-                let gap=detail.height()+6.0;
-                rect=rect.translate(Vec2::new(0.0,if bottom {-gap}else{gap}));
-            }
-            let alpha=smoothstep(0.05,0.30,e);
-            if alpha>0.003 {
-                let rise=(1.0-anim::ease_out_cubic((e/0.3).min(1.0)))*8.0;
-                let dy=if bottom {rise}else{-rise};
-                rect=rect.translate(Vec2::new(0.0,dy));
-                let interactive=alpha>=0.85;
-                let from=crate::skin_paint::shape_count(&ctx,layer);
-                shape::shadow(&painter,rect,0.0,0.0,14.0,0.5*shadow_k*alpha);
-                painter.rect_filled(rect,14.0,paint::alpha(self.island_overlay_fill(),alpha));
-                if glass_skin {
-                    painter.rect_stroke(rect,14.0,egui::Stroke::new(1.0_f32,paint::alpha(self.glass_rim(),alpha)),egui::StrokeKind::Inside);
+        // 新消息卡（微信/QQ/企业微信/飞书/钉钉）浮在岛下：多张同时展示并逐张往下错开，
+        // 常驻直到查看或人工关闭；岛展开时照常留在岛下，不占用岛上的信息展示。
+        // 侧停、极简刘海、歌词上岛和全屏隐藏时仍由横幅或未读入口接管，卡片不占用鼠标区域。
+        let mut below_messenger_rects:Vec<Rect>=Vec::new();
+        let mut upper_rects:Vec<Rect>=[below_detail_rect].into_iter().flatten().collect();
+        if !self.fullscreen_hidden && !self.side() && !self.compact_notices() && !self.effective_minimal() {
+            let cards:Vec<crate::extras::Alert>=self.messenger_cards.iter().cloned().collect();
+            for a in cards {
+                // 每张卡按来源和窗口记录首次显示时刻，出现时下滑淡入。
+                let key=a.unread.map(|u|(u.source,u.pid));
+                let revealed=match self.messenger_card_revealed.iter().find(|(shown,_)|*shown==key) {
+                    Some((_,at))=>*at,
+                    None=>{self.messenger_card_revealed.push((key,self.t));self.t}
+                };
+                let e=(self.t-revealed) as f32;
+                let (card_w,card_h)=crate::extras::messenger_card_size(&ctx,&a);
+                let mut rect=self.below_island_rect(win,panel,card_w,card_h);
+                // 内容卡和前面的消息卡都在岛下时，这张卡继续往下错开。
+                for upper in upper_rects.iter() {
+                    let gap=upper.height()+6.0;
+                    rect=rect.translate(Vec2::new(0.0,if bottom {-gap}else{gap}));
                 }
-                keep_colors.push((from,crate::skin_paint::shape_count(&ctx,layer)));
-                let c=Card::new(ui,rect.min,rect.intersect(ui.max_rect())).faded(alpha);
-                let c=if interactive {c}else{c.ghost()};
-                self.draw_messenger_card(&c,&a,&mut cmds);
-                if interactive {top_bar_notice=Some(rect.intersect(ui.max_rect()));}
-                below_messenger_rect=Some(rect);
+                let alpha=smoothstep(0.05,0.30,e);
+                if alpha>0.003 {
+                    let rise=(1.0-anim::ease_out_cubic((e/0.3).min(1.0)))*8.0;
+                    let dy=if bottom {rise}else{-rise};
+                    rect=rect.translate(Vec2::new(0.0,dy));
+                    let interactive=alpha>=0.85;
+                    let from=crate::skin_paint::shape_count(&ctx,layer);
+                    shape::shadow(&painter,rect,0.0,0.0,14.0,0.5*shadow_k*alpha);
+                    painter.rect_filled(rect,14.0,paint::alpha(self.island_overlay_fill(),alpha));
+                    if glass_skin {
+                        painter.rect_stroke(rect,14.0,egui::Stroke::new(1.0_f32,paint::alpha(self.glass_rim(),alpha)),egui::StrokeKind::Inside);
+                    }
+                    keep_colors.push((from,crate::skin_paint::shape_count(&ctx,layer)));
+                    let c=Card::new(ui,rect.min,rect.intersect(ui.max_rect())).faded(alpha);
+                    let c=if interactive {c}else{c.ghost()};
+                    self.draw_messenger_card(&c,&a,&mut cmds);
+                    if interactive {top_bar_notice=Some(rect.intersect(ui.max_rect()));}
+                    upper_rects.push(rect);
+                    below_messenger_rects.push(rect);
+                }
             }
         }
         // 健康提醒（喝水/起身）浮在岛下：全部同时展示并逐张往下错开，直到人工确认或关闭，出现时下滑淡入。
         let mut below_health_rects:Vec<Rect>=Vec::new();
-        let mut upper_rects:Vec<Rect>=[below_detail_rect,below_messenger_rect].into_iter().flatten().collect();
         let cards:Vec<crate::extras::Alert>=self.health_cards.iter().cloned().collect();
         for a in cards {
             let Some(kind)=a.health() else {continue;};
@@ -3604,7 +3612,7 @@ impl App {
         if let Some(r)=messenger_rect{region=region.union(r.expand(5.0));}
         if let Some(rect)=notice_shape {region=region.union(rect.expand2(Vec2::new(12.0,8.0)));}
         if let Some(rect)=notice_details {region=region.union(rect.expand(12.0));}
-        if let Some(rect)=below_messenger_rect {region=region.union(rect.expand2(Vec2::new(12.0,8.0)));}
+        for rect in &below_messenger_rects {region=region.union(rect.expand2(Vec2::new(12.0,8.0)));}
         for rect in &below_health_rects {region=region.union(rect.expand2(Vec2::new(12.0,8.0)));}
         if let Some(rect)=below_detail_rect {region=region.union(rect.expand(12.0));}
         // 胶囊上方留空的那一小条也要在窗口区域内，阴影才不会被截断。
@@ -3638,7 +3646,7 @@ impl App {
                 shapes.push(GlassShape::Round(rel(r),radius));
             }
             if let Some(r)=floating_toast {shapes.push(GlassShape::Round(rel(r),11.0));}
-            if let Some(r)=below_messenger_rect {shapes.push(GlassShape::Round(rel(r),14.0));}
+            for r in &below_messenger_rects {shapes.push(GlassShape::Round(rel(*r),14.0));}
             for r in &below_health_rects {shapes.push(GlassShape::Round(rel(*r),14.0));}
             if let Some(r)=below_detail_rect {shapes.push(GlassShape::Round(rel(r),14.0));}
             shapes.extend(tooltips.iter().map(|r|GlassShape::Round(rel(*r),6.0)));
@@ -3779,8 +3787,8 @@ impl App {
             page_scroll_area:self.page_scroll_area.or(canvas_scroll).map(rel),
             watch_outside_hover:opening_area_hovered && !inside,
             click_through: minimal_strip && !self.open && self.position_drag.is_none(),
-            notice_hit:notice_shape.into_iter().chain(notice_details).chain(below_messenger_rect).chain(below_health_rects.iter().copied()).chain(below_detail_rect).chain(messenger_rect).chain(self.shelf_menu_rect).reduce(|a,b|a.union(b)).map(rel),
-            top_bar_notice:top_bar_notice.into_iter().chain(notice_details.map(|r|r.intersect(ui.max_rect()))).chain(below_messenger_rect).chain(below_health_rects.iter().copied()).chain(below_detail_rect).filter(|r|r.is_positive()).reduce(|a,b|a.union(b)).map(rel),
+            notice_hit:notice_shape.into_iter().chain(notice_details).chain(below_messenger_rects.iter().copied()).chain(below_health_rects.iter().copied()).chain(below_detail_rect).chain(messenger_rect).chain(self.shelf_menu_rect).reduce(|a,b|a.union(b)).map(rel),
+            top_bar_notice:top_bar_notice.into_iter().chain(notice_details.map(|r|r.intersect(ui.max_rect()))).chain(below_messenger_rects.iter().copied()).chain(below_health_rects.iter().copied()).chain(below_detail_rect).filter(|r|r.is_positive()).reduce(|a,b|a.union(b)).map(rel),
             file_drop_zone,
             expanded: self.open,
             editing,
@@ -3940,7 +3948,7 @@ impl App {
         let first_source=self.pending_messengers.first().map(|u|u.source);
         let notice_messenger=self.notice.as_ref().and_then(|a|a.messenger());
         let banner_showing=self.notice.is_some()&&!self.compact_notices()&&!self.below_island_notice();
-        let card_source=self.messenger_card().and_then(|a|a.unread.map(|u|u.source));
+        let card_source=self.messenger_cards.iter().find_map(|a|a.unread.map(|u|u.source));
         if !self.open && !self.compact_notices() && self.unread_count()==1 && self.pending_messengers.len()==1
             && (banner_showing && notice_messenger==first_source
                 || !banner_showing && !plugin_icons && card_source==first_source){return None;}

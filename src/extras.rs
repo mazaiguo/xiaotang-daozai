@@ -823,12 +823,14 @@ impl App {
         self.alerts.retain(&allowed);
         self.health_cards.retain(&allowed);
         self.messenger_cards.retain(&allowed);
-        if !self.settings.notifications { self.health_cards.clear(); }
+        if !self.settings.notifications { self.health_cards.clear(); self.messenger_cards.clear(); }
         if self.health_cards.is_empty() { self.health_card_revealed.clear(); }
         // 新消息卡跟随未读状态：账号已查看或退出即收卡，窗口更新时换新的提醒内容。
         self.messenger_cards.retain(|card| card.unread.is_some_and(|u|
             self.pending_messengers.iter().any(|pending| pending.source==u.source && pending.pid==u.pid)));
-        if self.messenger_cards.is_empty() { self.messenger_card_revealed=None; }
+        // 展示动画的首次显示时刻跟随卡片存活：被查看、关闭或账号退出后一并清理。
+        let cards=&self.messenger_cards;
+        self.messenger_card_revealed.retain(|(key,_)| cards.iter().any(|card| card.unread.map(|u|(u.source,u.pid))==*key));
         if self.notice.as_ref().is_some_and(|a|!allowed(a)){self.notice=None;}
         if self.hud_notice.as_ref().is_some_and(|a|!allowed(a)){self.hud_notice=None;}
         if self.fullscreen_hidden {
@@ -1026,11 +1028,9 @@ impl App {
             }
         }
     }
-    /// 当前浮在岛下等待人工处理的新消息卡；展开、侧停、极简、歌词上岛或全屏时隐藏，
-    /// 由展开的未读胶囊或原横幅接管。极简刘海保持「未读不常挂」。
+    /// 队首的岛下新消息卡查询：绘制已改为多卡同显（见 App::frame 的消息卡循环），此查询仅供测试断言。
+    #[cfg(test)]
     pub(crate) fn messenger_card(&self)->Option<&Alert> {
-        if !self.settings.notifications||self.fullscreen_hidden||self.side()||self.open
-            ||self.compact_notices()||self.effective_minimal(){return None;}
         self.messenger_cards.front()
     }
     /// 关闭岛下的新消息卡：与原横幅「关闭」一致——QQ 等可清除未读的客户端一并交回系统，
@@ -1038,6 +1038,7 @@ impl App {
     pub(crate) fn dismiss_messenger_card(&mut self,card:&Alert) {
         let key=card.unread.map(|u|(u.source,u.pid));
         self.messenger_cards.retain(|current| current.unread.map(|u|(u.source,u.pid))!=key);
+        self.messenger_card_revealed.retain(|(shown,_)|*shown!=key);
         if self.notice.as_ref().is_some_and(|n|n.unread.map(|u|(u.source,u.pid))==key) {
             self.notice=None;
             self.notification_bell_until=0.0;
@@ -1068,12 +1069,16 @@ impl App {
         let body_x=38.0+title_w+10.0;
         let body=c.fit(&a.display_body().lines().next().unwrap_or_default(),10.5,W::Regular,(view_x-10.0-body_x).max(20.0));
         c.centered_text(body_x,cy,&body,10.5,W::Regular,theme::GRAY,H::Left);
-        // 按钮沿用横幅的 id：极简刘海与侧边停靠仍走横幅，同一时刻只有一处绘制。
-        if notice_button(c,close_x,cy-10.0,close_w,&close,"messenger-dismiss") {
+        // 多张消息卡可能同时展示：控件 id 按来源和窗口区分，避免互相覆盖响应；
+        // 与横幅按钮（极简刘海与侧边停靠）的 id 不同，同屏绘制互不干扰。
+        let tag=match a.unread { Some(u)=>format!("{}-{}",u.source.name(),u.pid),None=>source.name().to_string() };
+        let dismiss_id=format!("messenger-dismiss-{tag}");
+        let view_id=format!("messenger-view-{tag}");
+        if notice_button(c,close_x,cy-10.0,close_w,&close,&dismiss_id) {
             self.dismiss_messenger_card(a);
             return;
         }
-        if notice_button(c,view_x,cy-10.0,view_w,&view,"messenger-view") {
+        if notice_button(c,view_x,cy-10.0,view_w,&view,&view_id) {
             cmds.push(Cmd::ViewMessenger(a.unread.unwrap_or_else(||self.latest_unread(source))));
         }
     }

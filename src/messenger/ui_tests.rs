@@ -321,7 +321,7 @@ fn new_message_notices_float_below_the_island_until_handled(){
 }
 
 #[test]
-fn messenger_cards_queue_accounts_one_by_one_and_qq_close_discards_unread(){
+fn messenger_cards_stack_accounts_below_each_other_until_handled(){
     let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     let mut h=H::new();enable(&mut h.app);h.app.settings.pet=false;
     for _ in 0..30{h.frame(vec![]);}
@@ -330,10 +330,35 @@ fn messenger_cards_queue_accounts_one_by_one_and_qq_close_discards_unread(){
     h.app.receive_messenger_reminder(wecom);
     h.app.receive_notification_from("QQ".into(),"QQ".into(),"群消息".into(),Some(qq));
     for _ in 0..60{h.frame(vec![]);}
-    assert_eq!(h.app.messenger_card().and_then(|a|a.unread),Some(wecom),"多个账号同时未读时先显示先到的");
+    // 多条消息同时各推一张岛下卡：先到的在上，后到的往下错开；按钮 id 按账号区分互不覆盖。
+    let view=|h:&H,unread:&Unread|egui::Id::new(("card",true,format!("messenger-view-{}-{}",unread.source.name(),unread.pid)));
+    let wecom_card=h.ctx.read_response(view(&h,&wecom)).expect("企业微信卡应浮在岛下").rect;
+    let qq_card=h.ctx.read_response(view(&h,&qq)).expect("QQ 卡应同时浮在岛下").rect;
+    assert!(wecom_card.bottom()<=qq_card.top()+0.5,"先到的卡在上，后到的往下错开 {wecom_card:?} {qq_card:?}");
     h.app.viewed_client(Messenger::WeCom,100);
     for _ in 0..60{h.frame(vec![]);}
-    assert_eq!(h.app.messenger_card().and_then(|a|a.unread),Some(qq),"查看后一张接着显示下一张");
+    assert!(h.ctx.read_response(view(&h,&wecom)).is_none(),"查看后企业微信卡收起");
+    assert!(h.ctx.read_response(view(&h,&qq)).is_some(),"QQ 卡不受影响，继续等人工处理");
     h.click_text("关闭");
     assert!(h.app.messenger_card().is_none() && h.app.pending_messengers.is_empty(),"QQ 的卡片关闭与横幅一致，一并清除未读");
+}
+
+#[test]
+fn messenger_cards_stay_below_the_open_island_instead_of_taking_over(){
+    let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=H::new();enable(&mut h.app);h.app.settings.pet=false;
+    for _ in 0..30{h.frame(vec![]);}
+    let wechat=Unread{source:Messenger::Wechat,pid:100,window:11};
+    h.app.receive_messenger_reminder(wechat);
+    for _ in 0..60{h.frame(vec![]);}
+    // 参考喝水/起身这些岛下消息：鼠标悬停展开岛体时，消息卡照常留在岛下，不占用岛上的信息展示。
+    h.hover(Pos2::new(WIN_W/2.0,12.0),1.5);
+    assert!(h.app.open);
+    let id=egui::Id::new(("card",true,format!("messenger-view-{}-{}",wechat.source.name(),wechat.pid)));
+    let card=h.ctx.read_response(id).expect("岛展开后消息卡应留在岛下").rect;
+    let win=Rect::from_min_size(Pos2::ZERO,Vec2::new(WIN_W,WIN_H));
+    let panel=h.app.island_rect(win,crate::app::PW,h.app.expanded_height());
+    assert!(card.top()>=panel.bottom(),"消息卡应在展开的岛体下方 {card:?} 面板 {panel:?}");
+    h.click_text("查看");
+    assert!(h.cmds.iter().any(|cmd|matches!(cmd,Cmd::ViewMessenger(unread) if unread.source==Messenger::Wechat)),"岛展开时卡片按钮照常可点");
 }
