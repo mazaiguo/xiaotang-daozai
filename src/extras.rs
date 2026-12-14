@@ -396,7 +396,8 @@ impl App {
         if self.notice.as_ref().is_some_and(|a|a.health()==Some(kind)){self.notice=None;}
         if self.hud_notice.as_ref().is_some_and(|a|a.health()==Some(kind)){self.hud_notice=None;}
     }
-    /// 当前浮在岛下等待人工处理的健康提醒；展开、侧停、歌词上岛或全屏时不显示。
+    /// 当前浮在岛下等待人工处理的健康提醒（队首）；绘制已改为多卡同显，此查询仅供测试断言。
+    #[cfg(test)]
     pub(crate) fn health_card_kind(&self)->Option<HealthReminder> {
         if !self.settings.notifications||self.fullscreen_hidden||self.side()||self.open||self.compact_notices(){return None;}
         self.health_cards.front().and_then(|card|card.health())
