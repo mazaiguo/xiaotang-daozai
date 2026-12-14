@@ -340,7 +340,7 @@ function refresh() {
     let host = fixture.host()?;
     assert_eq!(shown(&host), "已更新");
     assert_eq!(host.records[ID].storage["seen"], true);
-    let body = host.interactions.notices[ID].body.as_deref().unwrap();
+    let body = host.interactions.notices[ID][0].body.as_deref().unwrap();
     assert_eq!(body.chars().count(), 120);
     assert!(body.ends_with('🌙'));
     Ok(())
@@ -673,8 +673,7 @@ fn notices_respect_disable_deduplication_cooldown_and_restart() -> Result<()> {
     let fixture = Fixture::new()?;
     let mut host = fixture.host()?;
     let give = |host: &mut LocalPlugins, id: &str| -> Result<()> {
-        host.interactions.notices.insert(
-            ID.into(),
+        host.interactions.notices.entry(ID.into()).or_default().push(
             serde_json::from_value(json!({
                 "id": id, "title": "便签已满", "body": "已记录 8 条便签。", "icon": "star",
             }))?,
@@ -693,11 +692,16 @@ fn notices_respect_disable_deduplication_cooldown_and_restart() -> Result<()> {
         matches!(&first[..], [Event::Completed(notice)] if notice.title.as_deref() == Some("便签已满"))
     );
     give(&mut host, "next")?;
-    assert!(host.take_script_notices(true, 59_999).is_empty());
-    give(&mut host, "notes-full")?;
-    assert!(host.take_script_notices(true, 60_000).is_empty());
-    give(&mut host, "next")?;
+    // 60 秒冷却放宽为窗口内并排多条：同窗口的新 id 照常受理。
+    assert_eq!(host.take_script_notices(true, 59_999).len(), 1);
+    give(&mut host, "burst-a")?;
     assert_eq!(host.take_script_notices(true, 60_000).len(), 1);
+    give(&mut host, "burst-b")?;
+    assert_eq!(host.take_script_notices(true, 60_001).len(), 1);
+    give(&mut host, "burst-c")?;
+    assert_eq!(host.take_script_notices(true, 60_001).len(), 1);
+    give(&mut host, "burst-d")?;
+    assert!(host.take_script_notices(true, 60_002).is_empty(), "60 秒窗口最多 4 条，超出的被拒");
 
     let mut reopened = LocalPlugins::open(fixture.root.join("installed"));
     give(&mut reopened, "next")?;

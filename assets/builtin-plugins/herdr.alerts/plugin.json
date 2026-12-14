@@ -2,7 +2,7 @@
   "id": "herdr.alerts",
   "name": "Herdr Agent 提醒",
   "author": "localuser",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "api": 1,
   "runtime": "js",
   "refreshSeconds": 60,

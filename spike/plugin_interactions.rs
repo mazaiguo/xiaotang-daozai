@@ -229,8 +229,13 @@ impl ScriptNotice {
 #[derive(Clone, Default, Deserialize, Serialize)]
 pub(super) struct NoticeHistory {
     ids: BTreeSet<String>,
-    last_ms: Option<i64>,
+    /// 最近 60 秒内已受理的提醒时刻：同一插件短时可发多条（上限见 WINDOW_NOTICES），单条仍按 id 去重。
+    #[serde(default)]
+    recent: std::collections::VecDeque<i64>,
 }
+
+/// 每插件 60 秒窗口内允许的提醒条数。
+const WINDOW_NOTICES: usize = 4;
 
 impl NoticeHistory {
     pub(super) fn is_empty(&self) -> bool {
@@ -239,14 +244,17 @@ impl NoticeHistory {
 
     #[cfg(windows)]
     fn accept(&mut self, id: &str, now_ms: i64) -> bool {
-        if self
-            .last_ms
-            .is_some_and(|last| now_ms.saturating_sub(last) < 60_000)
-            || !self.ids.insert(id.to_owned())
-        {
+        if !self.ids.insert(id.to_owned()) {
             return false;
         }
-        self.last_ms = Some(now_ms);
+        while self.recent.front().is_some_and(|last| now_ms.saturating_sub(*last) >= 60_000) {
+            self.recent.pop_front();
+        }
+        if self.recent.len() >= WINDOW_NOTICES {
+            self.ids.remove(id);
+            return false;
+        }
+        self.recent.push_back(now_ms);
         true
     }
 }
@@ -290,7 +298,8 @@ pub(super) struct InteractionState {
     pub(super) forms: BTreeMap<String, FormDraft>,
     pub(super) action_repaint: Option<egui::Context>,
     pub(super) action_changed: bool,
-    pub(super) notices: BTreeMap<String, ScriptNotice>,
+    /// 脚本刷新输出里待转发的提醒，按插件分组；一次刷新可返回多条。
+    pub(super) notices: BTreeMap<String, Vec<ScriptNotice>>,
     calls: BTreeMap<String, VecDeque<Call>>,
     pinned_entry: Option<(String, PinnedEntry)>,
     pinned_actions: BTreeSet<String>,
@@ -1105,27 +1114,36 @@ impl LocalPlugins {
         if !enabled {
             return Vec::new();
         }
-        pending
-            .into_iter()
-            .filter_map(|(id, notice)| {
-                let mut record = self.records.get(&id)?.clone();
+        let mut events = Vec::new();
+        for (id, batch) in pending {
+            for mut notice in batch {
+                let mut record = match self.records.get(&id) {
+                    Some(record) => record.clone(),
+                    None => continue,
+                };
                 if !record.notice_history.accept(&notice.id, now_ms) {
-                    return None;
+                    continue;
                 }
-                let name = record.package.as_ref()?.manifest.name.clone();
+                let name = match record.package.as_ref().map(|package| package.manifest.name.clone()) {
+                    Some(name) => name,
+                    None => continue,
+                };
                 let push_body = record
                     .package
                     .as_ref()
                     .is_some_and(|package| package.manifest.has_capability("notice.body"));
-                let data = serde_json::to_vec(&record).ok()?;
+                let data = match serde_json::to_vec(&record) {
+                    Ok(data) => data,
+                    Err(_) => continue,
+                };
                 // 提醒回执和私有数据共用可重启读取的原子快照。
                 if data.len() > 2 * 1024 * 1024
                     || crate::model::atomic_write(&self.path(&id), &data).is_err()
                 {
-                    return None;
+                    continue;
                 }
                 self.records.insert(id.clone(), record);
-                Some(Event::Completed(Completion {
+                events.push(Event::Completed(Completion {
                     source: format!("sdk:{id}"),
                     name,
                     id: notice.id,
@@ -1136,9 +1154,10 @@ impl LocalPlugins {
                     action_label: None,
                     interaction: None,
                     push_body,
-                }))
-            })
-            .collect()
+                }));
+            }
+        }
+        events
     }
 }
 

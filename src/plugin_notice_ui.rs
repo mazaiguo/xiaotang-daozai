@@ -47,10 +47,15 @@ pub(crate) struct NoticeUi {
     unread: VecDeque<Completion>,
     status: Vec<Completion>,
     detail: Option<Completion>,
+    /// 「以正文推送」且无交互的提醒卡：多张并排浮在岛下，直到人工关闭。
+    pub(crate) info: Vec<Completion>,
     opening: Vec<(String, String)>,
     answers: Vec<Answer>,
     submitted: bool,
 }
+
+/// 岛下并排的正文推送卡上限：超出的最旧先收起。
+const MAX_INFO_CARDS: usize = 4;
 
 impl NoticeUi {
     /// 岛下内容卡的当前尺寸：能一行放下时用单行通知条，否则紧凑堆叠卡。
@@ -66,12 +71,13 @@ impl NoticeUi {
     }
 
     pub(crate) fn item_count(&self) -> usize {
-        self.unread.len() + self.status.len()
+        self.unread.len() + self.status.len() + self.info.len()
     }
 
     fn entries(&self) -> impl Iterator<Item = (&Completion, bool)> {
         self.unread.iter().map(|notice| (notice, false))
             .chain(self.status.iter().map(|card| (card, true)))
+            .chain(self.info.iter().map(|notice| (notice, false)))
     }
 
     fn sources(&self) -> Vec<(&Completion, bool)> {
@@ -88,8 +94,19 @@ impl NoticeUi {
         self.sources().len().min(COLLAPSED_BADGES)
     }
 
+    /// 新增一张并排的正文推送卡：按来源+id 幂等，超上限收起最旧的。
+    pub(crate) fn info_card(&mut self, completion: Completion) {
+        if self.info.iter().any(|card| card.source == completion.source && card.id == completion.id) {
+            return;
+        }
+        if self.info.len() >= MAX_INFO_CARDS {
+            self.info.remove(0);
+        }
+        self.info.push(completion);
+    }
+
     fn hide_content(&mut self) {
-        for notice in self.unread.iter_mut().chain(&mut self.status).chain(self.detail.iter_mut()) {
+        for notice in self.unread.iter_mut().chain(&mut self.status).chain(self.detail.iter_mut()).chain(self.info.iter_mut()) {
             if !notice.push_body {
                 hide_content(notice);
             }
@@ -97,7 +114,7 @@ impl NoticeUi {
     }
 
     fn find(&self, source: &str, id: &str) -> Option<&Completion> {
-        self.unread.iter().chain(&self.status).chain(self.detail.iter()).find(|notice| {
+        self.unread.iter().chain(&self.status).chain(self.detail.iter()).chain(self.info.iter()).find(|notice| {
             notice.source == source && notice.id == id
         })
     }
@@ -170,16 +187,21 @@ impl App {
                     let removed = self.plugin_notice_ui.unread.pop_back().unwrap();
                     self.clear_plugin_notice_alerts(Some(&removed.source), Some(&removed.id));
                 }
-                // 以正文推送的提醒到达时直接在岛下展开内容，不必再点「查看详情」，
-                // 也不再另发横幅；其余提醒照常走横幅队列。
-                let push_body = completion.push_body;
-                let source = completion.source.clone();
-                let id = completion.id.clone();
-                self.plugin_notice_ui.unread.push_front(completion);
-                if push_body {
-                    self.show_plugin_notice_detail(&source, &id);
+                // 以正文推送的提醒直接作为并排卡片浮在岛下，不必再点「查看详情」，
+                // 也不另发横幅、不占用岛体；多条同时到达就同时展示。
+                // 侧边停靠没有岛下空间，保持原行为：进未读并在展开面板显示内容卡。
+                // 其余提醒照常进未读队列并走横幅。
+                let push_body=completion.push_body;
+                let (source,id)=(completion.source.clone(),completion.id.clone());
+                if push_body && !self.side() {
+                    self.plugin_notice_ui.info_card(completion);
                 } else {
-                    self.enqueue_alert(alert, false);
+                    self.plugin_notice_ui.unread.push_front(completion);
+                    if push_body {
+                        self.show_plugin_notice_detail(&source,&id);
+                    } else {
+                        self.enqueue_alert(alert, false);
+                    }
                 }
             }
             Event::StatusChanged { source, mut card } => {
@@ -222,6 +244,7 @@ impl App {
     pub(crate) fn remove_plugin_notice_source(&mut self, source: &str) {
         self.plugin_notice_ui.unread.retain(|notice| notice.source != source);
         self.plugin_notice_ui.status.retain(|card| card.source != source);
+        self.plugin_notice_ui.info.retain(|card| card.source != source);
         self.plugin_notice_ui.opening.retain(|(id, _)| id != source);
         if self.plugin_notice_ui.detail.as_ref().is_some_and(|notice| notice.source == source) {
             self.plugin_notice_ui.detail = None;
@@ -259,6 +282,14 @@ impl App {
         self.plugin_notice_ui.detail = None;
         self.plugin_notice_ui.answers.clear();
         self.plugin_notice_ui.submitted = false;
+    }
+
+    /// 关闭一张岛下插件卡：内容卡走 close_plugin_notice_detail，并排卡从列表移除。
+    pub(crate) fn close_plugin_card(&mut self, source: &str, id: &str) {
+        if self.plugin_notice_ui.detail.as_ref().is_some_and(|card| card.source == source && card.id == id) {
+            self.close_plugin_notice_detail();
+        }
+        self.plugin_notice_ui.info.retain(|card| card.source != source || card.id != id);
     }
 
     pub(crate) fn tick_plugin_notices(&mut self, ctx: &egui::Context, env: &Env) {
@@ -346,7 +377,10 @@ impl App {
             }
         }
         if let Some((source, id, status)) = clicked {
-            if status {
+            if self.plugin_notice_ui.info.iter().any(|card| card.source == source && card.id == id) {
+                // 并排的正文推送卡已在岛下展示：点图标整组收起。
+                self.plugin_notice_ui.info.retain(|card| card.source != source);
+            } else if status {
                 self.show_plugin_notice_detail(&source, &id);
             } else {
                 self.open_plugin_notice(&source, &id, cmds);
@@ -387,7 +421,10 @@ impl App {
         if expand {
             self.reveal_unread();
         } else if let Some((source, id, status)) = clicked {
-            if status {
+            if self.plugin_notice_ui.info.iter().any(|card| card.source == source && card.id == id) {
+                // 并排的正文推送卡已在岛下展示：点图标整组收起。
+                self.plugin_notice_ui.info.retain(|card| card.source != source);
+            } else if status {
                 self.show_plugin_notice_detail(&source, &id);
             } else {
                 self.open_plugin_notice(&source, &id, cmds);
@@ -396,7 +433,13 @@ impl App {
     }
 
     pub(crate) fn draw_plugin_notice_detail(&mut self, c: &Card, cmds: &mut Vec<Cmd>) {
-        let Some(notice) = self.plugin_notice_ui.detail.as_ref() else { return; };
+        let Some(notice) = self.plugin_notice_ui.detail.clone() else { return; };
+        self.draw_plugin_notice_card(c, &notice, cmds);
+    }
+
+    /// 绘制一张插件提醒卡：岛下的内容卡与并排的正文推送卡共用。
+    /// 控件 id 按「来源+id」区分，多张卡同屏互不覆盖响应；✕ 只收起自己这张。
+    pub(crate) fn draw_plugin_notice_card(&mut self, c: &Card, notice: &Completion, cmds: &mut Vec<Cmd>) {
         let status = self.plugin_notice_ui.is_status(&notice.source, &notice.id);
         let body = if !self.settings.notification_preview && !notice.push_body {
             crate::tr!("通知正文已隐藏", "Notification body is hidden")
@@ -408,6 +451,7 @@ impl App {
         // 岛下浮卡与展开面板宽度不同，布局按实际卡宽排。
         let card_w = c.painter.clip_rect().width() / c.s;
         let card_h = c.painter.clip_rect().height() / c.s;
+        let close_id = ("plugin-detail-close", &notice.source, &notice.id);
         // 单行通知条：图标 + 标题 + 正文同一行，✕ 收尾。
         if card_h < 60.0 {
             let cy = card_h / 2.0;
@@ -417,20 +461,22 @@ impl App {
             c.centered_text(40.0, cy, &title, 12.0, W::Semibold, theme::WHITE, H::Left);
             let body_x = 40.0 + title_w + 10.0;
             c.centered_text(body_x, cy, &c.fit(body, 10.5, W::Regular, (card_w - 38.0 - body_x).max(20.0)), 10.5, W::Regular, theme::GRAY, H::Left);
-            if crate::paint::close_button(c, card_w - 22.0, cy, "plugin-detail-close") {
-                self.close_plugin_notice_detail();
+            if crate::paint::close_button(c, card_w - 22.0, cy, close_id) {
+                let (source, id) = (notice.source.clone(), notice.id.clone());
+                self.close_plugin_card(&source, &id);
             }
             return;
         }
         // 与起身/喝水/新消息卡同款：图标与标题在顶行、正文灰字直接排、有会话时按钮沉底。
         source_icon(c, 24.0, 22.0, notice);
         c.centered_text(42.0, 22.0, &c.fit(notice_title(notice, status), 12.0, W::Semibold, card_w - 92.0), 12.0, W::Semibold, theme::WHITE, H::Left);
-        let close = crate::paint::close_button(c, card_w - 22.0, 22.0, "plugin-detail-close");
+        let close = crate::paint::close_button(c, card_w - 22.0, 22.0, close_id);
         if close {
-            self.close_plugin_notice_detail();
+            let (source, id) = (notice.source.clone(), notice.id.clone());
+            self.close_plugin_card(&source, &id);
             return;
         }
-        if self.settings.notification_preview && notice.interaction.is_some() {
+        if self.settings.notification_preview && notice.interaction.is_some() && self.plugin_notice_ui.detail.as_ref().is_some_and(|card| card.source == notice.source && card.id == notice.id) {
             self.draw_plugin_notice_interaction(c, cmds);
             return;
         }
@@ -445,7 +491,7 @@ impl App {
             draw_markdown(ui, body);
         });
         if notice.session.is_some() {
-            let open = button(c, card_w - 94.0, card_h - 30.0, 74.0, action_label(notice, status), "plugin-detail-open");
+            let open = button(c, card_w - 94.0, card_h - 30.0, 74.0, action_label(notice, status), ("plugin-detail-open", &notice.source, &notice.id));
             if open {
                 let (source, id) = (notice.source.clone(), notice.id.clone());
                 self.open_plugin_notice(&source, &id, cmds);
@@ -693,7 +739,7 @@ mod tests {
     }
 
     #[test]
-    fn push_body_notices_open_the_content_directly() {
+    fn push_body_notices_stack_as_info_cards_below_the_island() {
         let _guard = crate::ui_tests::ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
         let ctx = egui::Context::default();
         let mut app = App::new(&ctx, Default::default());
@@ -703,21 +749,40 @@ mod tests {
         pushed.push_body = true;
         pushed.title = Some("需要你处理".into());
         app.receive_plugin_notice(Event::Completed(pushed));
-        // 正文推送的提醒不进横幅队列，也不展开岛：直接在岛下展开内容卡并显示标题和正文。
-        assert!(app.plugin_notice_detail_open());
+        // 正文推送的提醒不进横幅队列、不展开岛、不占岛体：作为并排卡浮在岛下，显示标题和正文。
+        assert!(!app.plugin_notice_detail_open());
         assert!(!app.open,"正文推送不能整块展开岛");
         assert!(app.plugin_notice_ui.unread.is_empty());
         assert!(app.alerts.is_empty());
-        assert_eq!(app.plugin_notice_ui.detail.as_ref().unwrap().title.as_deref(), Some("需要你处理"));
-        assert_eq!(app.plugin_notice_ui.detail.as_ref().unwrap().markdown, "# 私有回复");
+        assert_eq!(app.plugin_notice_ui.info.len(), 1);
+        assert_eq!(app.plugin_notice_ui.info[0].title.as_deref(), Some("需要你处理"));
+        assert_eq!(app.plugin_notice_ui.info[0].markdown, "# 私有回复");
         app.tick_plugin_notices(&ctx, &Env::default());
-        assert_eq!(app.plugin_notice_ui.detail.as_ref().unwrap().markdown, "# 私有回复");
+        assert_eq!(app.plugin_notice_ui.info[0].markdown, "# 私有回复");
+
+        // 同 id 幂等；多条并排追加；上限 4 张，超出收起最旧的。
+        let mut again = notice("example.agent", "push-one");
+        again.push_body = true;
+        app.receive_plugin_notice(Event::Completed(again));
+        assert_eq!(app.plugin_notice_ui.info.len(), 1);
+        for index in 0..4 {
+            let mut extra = notice("example.agent", &format!("push-extra-{index}"));
+            extra.push_body = true;
+            app.receive_plugin_notice(Event::Completed(extra));
+        }
+        assert_eq!(app.plugin_notice_ui.info.len(), 4);
+        assert_eq!(app.plugin_notice_ui.info[0].id, "push-extra-0", "超出上限收起最旧的");
 
         // 普通提醒仍走横幅，预览关闭时内容隐藏。
         app.receive_plugin_notice(completion("push-two"));
         assert_eq!(app.plugin_notice_ui.unread.len(), 1);
         assert!(app.plugin_notice_ui.unread[0].markdown.is_empty());
         assert_eq!(app.alerts.len(), 1);
+
+        // 关闭只收自己那张。
+        app.close_plugin_card("example.agent", "push-extra-1");
+        assert_eq!(app.plugin_notice_ui.info.len(), 3);
+        assert!(app.plugin_notice_ui.info.iter().all(|card| card.id != "push-extra-1"));
     }
 
     #[test]

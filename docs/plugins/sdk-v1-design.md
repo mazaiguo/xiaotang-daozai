@@ -41,7 +41,7 @@ function refresh({ settings, today }) {
 | 歌词来源 · 待宿主实现 | `function refresh(i){return {lyrics:{trackId:i.track.id,lines:i.source.lines}}}`。换歌后宿主只接收当前曲目的结果 | 原音乐页 |
 | AI 额度来源 · 测试版 | 清单使用 `"owner":"quota"` 和 `"capabilities":["quota.source","timer"]`，`refresh` 返回 `quota`。 | 原 AI 额度面板中按插件名称显示来源页签 |
 | 专注事件 · 实验 | 声明 event，清单顶层写 "events":["focus.finished"]。专注计时完成时调用 event(input) | 启用插件后完成一轮专注 |
-| 一次性提醒 · Windows 实验 | 声明 notice，脚本返回 notice 对象 | 岛上的通知与未读，遵循系统内的通知和正文显示开关；再声明 notice.body 可让提醒以正文推送 |
+| 一次性提醒 · Windows 实验 | 声明 notice，脚本返回 notice 对象或 notices 数组 | 岛上的通知与未读，遵循系统内的通知和正文显示开关；再声明 notice.body 可让提醒以正文推送并排浮在岛下 |
 | 只读数据源 · Windows 测试版 | 清单通过 `permissions.source.read` 声明 `file`、`loopback` 或 `https`。宿主将已授权数据传给 `refresh` 的 `source` 输入。 | 「设置 → 插件 → 已安装 → 授权数据源」 |
 | 皮肤 · 测试版 | `runtime: "assets"`、`owner: "appearance"`、`appearance.skin`，入口 `theme.json` | 设置 → 外观 → 皮肤 |
 | 功能图标 · 测试版 | `runtime: "assets"`、`owner: "appearance"`、`appearance.icon`，入口 `icons.json` | 设置 → 外观 → 功能图标，替换设置侧栏及功能标题卡图标 |
@@ -666,9 +666,9 @@ Antigravity 快照可附带 `snapshot.groups`，共最多 32 个额度项。每�
 - **DeepSeek Harness**。通过本机通知来源接入，支持完成提醒、状态卡、审批和答题。[DeepSeek Harness 接入说明](deepseek-harness.md)
 - **图片拖放**。将 `fileDrop` 写为 `{mode:"image",extensions:["png","jpg","jpeg","webp"]}`。每项输入为 `{name,width,height,format}`。脚本可返回 `{files:[{source:0,format:"jpeg",maxSide:1600,quality:82}]}`，由岛仔等比缩小、转码并在用户确认后另存。可输出 `png`、`jpeg` 或无损 `webp`。`quality` 仅适用于 JPEG，范围 1 至 100，默认 82。输入支持最多 8 张静态图片，单张 8 MiB，最长边 8192 像素，每张最多 16,777,216 像素。单批输入和输出各最多 24 MiB。[图片压缩与转码样例](../../spike/examples/image-file-drop/plugin.json)
 
-声明 `notice` 后，三个脚本入口都可返回 `notice:{id, title, body?, icon?}`。`icon` 使用画布内置图标名称，例如 `star`，省略时沿用来源名称生成的图标。ID 为 1 至 128 字，标题为 1 至 40 字，正文可省略，超过 120 字时按 Unicode 字符截取前 120 字，其余状态和存储照常更新。每个插件同一 ID 只显示一次，60 秒内最多发出一条。提醒显示和正文遵循岛仔现有的通知开关。
+声明 `notice` 后，三个脚本入口都可返回 `notice:{id, title, body?, icon?}`；同一轮有多个转变时可改用或并用数组 `notices:[{id, title, body?, icon?}…]`，一次刷新至多转发 8 条。`icon` 使用画布内置图标名称，例如 `star`，省略时沿用来源名称生成的图标。ID 为 1 至 128 字，标题为 1 至 40 字，正文可省略，超过 120 字时按 Unicode 字符截取前 120 字，其余状态和存储照常更新。每个插件同一 ID 只显示一次；60 秒窗口内最多受理 4 条，超出的整条丢弃。提醒显示和正文遵循岛仔现有的通知开关。
 
-同时声明 `notice.body` 能力即为「以正文推送」：提醒到达时岛仔直接在岛下展开内容卡显示标题和正文，不再另发横幅、也不必点「查看详情」；锁屏时同样显示内容。内容卡按消息卡样式排布——来源名与「✕」在顶行、标题单独一行、正文居中、操作按钮沉底；卡片高度随正文行数自适应收紧，长正文封顶后卡内滚动；卡片只能人工关闭（点「✕」或按 Esc，展开岛时点其他窗口也不会收起），不会自行消失。它只改变显示方式，不改变上面的条数、去重和截断规则，适合内容不含私密对话的提醒（如内置的 Herdr Agent 提醒）。
+同时声明 `notice.body` 能力即为「以正文推送」：提醒到达时岛仔直接作为并排卡片浮在岛下显示标题和正文，不再另发横幅、也不必点「查看详情」；多条同时到达就逐张往下错开同时展示（最多 4 张，超出的收起最旧的），岛体展开时卡片同样留在岛下、不占用岛上的信息展示；收起态岛右侧的未读栈会显示来源图标，点图标整组收起；锁屏时同样显示内容。卡片按消息卡样式排布——来源名与「✕」同行、宽随内容自适应；长正文放不进一行时回退紧凑堆叠卡，卡内滚动；每张卡只能人工关闭（点自己的「✕」；内容卡还可按 Esc），不会自行消失。它只改变显示方式，不改变上面的条数、去重和截断规则，适合内容不含私密对话的提醒（如内置的 Herdr Agent 提醒）。
 
 三个脚本入口共用每插件单次运行的限制，以及 30 ms、4 MiB 和 16 KiB 的展示输出上限，包含画布时展示上限为 64 KiB。可在本地试装[便签样例](../../spike/examples/sticky-notes/plugin.json)。
 

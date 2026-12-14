@@ -3494,7 +3494,32 @@ impl App {
         // 常驻直到查看或人工关闭；岛展开时照常留在岛下，不占用岛上的信息展示。
         // 侧停、极简刘海、歌词上岛和全屏隐藏时仍由横幅或未读入口接管，卡片不占用鼠标区域。
         let mut below_messenger_rects:Vec<Rect>=Vec::new();
+        let mut below_info_rects:Vec<Rect>=Vec::new();
         let mut upper_rects:Vec<Rect>=[below_detail_rect].into_iter().flatten().collect();
+        // 正文推送的插件提醒卡（herdr 任务完成等）：多张并排浮在岛下，岛展开时同样留在岛下，
+        // 不占用岛上的信息展示；全屏隐藏时不绘制，侧停无岛下空间仍走内容卡。
+        #[cfg(windows)]
+        if !self.fullscreen_hidden && !self.side() {
+            let cards:Vec<crate::plugin_notice::Completion>=self.plugin_notice_ui.info.clone();
+            for notice in cards {
+                let (cw,ch)=crate::plugin_notice_ui::detail_card_size(&ctx,&notice,false,self.settings.notification_preview,true);
+                let mut rect=self.below_island_rect(win,panel,cw,ch);
+                for upper in upper_rects.iter() {
+                    let gap=upper.height()+6.0;
+                    rect=rect.translate(Vec2::new(0.0,if bottom {-gap}else{gap}));
+                }
+                let from=crate::skin_paint::shape_count(&ctx,layer);
+                shape::shadow(&painter,rect,0.0,0.0,14.0,0.5*shadow_k);
+                painter.rect_filled(rect,14.0,self.island_overlay_fill());
+                if glass_skin {
+                    painter.rect_stroke(rect,14.0,egui::Stroke::new(1.0_f32,self.glass_rim()),egui::StrokeKind::Inside);
+                }
+                keep_colors.push((from,crate::skin_paint::shape_count(&ctx,layer)));
+                self.draw_plugin_notice_card(&Card::new(ui,rect.min,rect.intersect(ui.max_rect())),&notice,&mut cmds);
+                upper_rects.push(rect);
+                below_info_rects.push(rect);
+            }
+        }
         if !self.fullscreen_hidden && !self.side() && !self.compact_notices() && !self.effective_minimal() {
             let cards:Vec<crate::extras::Alert>=self.messenger_cards.iter().cloned().collect();
             for a in cards {
@@ -3613,6 +3638,7 @@ impl App {
         if let Some(rect)=notice_shape {region=region.union(rect.expand2(Vec2::new(12.0,8.0)));}
         if let Some(rect)=notice_details {region=region.union(rect.expand(12.0));}
         for rect in &below_messenger_rects {region=region.union(rect.expand2(Vec2::new(12.0,8.0)));}
+        for rect in &below_info_rects {region=region.union(rect.expand2(Vec2::new(12.0,8.0)));}
         for rect in &below_health_rects {region=region.union(rect.expand2(Vec2::new(12.0,8.0)));}
         if let Some(rect)=below_detail_rect {region=region.union(rect.expand(12.0));}
         // 胶囊上方留空的那一小条也要在窗口区域内，阴影才不会被截断。
@@ -3647,6 +3673,7 @@ impl App {
             }
             if let Some(r)=floating_toast {shapes.push(GlassShape::Round(rel(r),11.0));}
             for r in &below_messenger_rects {shapes.push(GlassShape::Round(rel(*r),14.0));}
+            for r in &below_info_rects {shapes.push(GlassShape::Round(rel(*r),14.0));}
             for r in &below_health_rects {shapes.push(GlassShape::Round(rel(*r),14.0));}
             if let Some(r)=below_detail_rect {shapes.push(GlassShape::Round(rel(r),14.0));}
             shapes.extend(tooltips.iter().map(|r|GlassShape::Round(rel(*r),6.0)));
@@ -3787,8 +3814,10 @@ impl App {
             page_scroll_area:self.page_scroll_area.or(canvas_scroll).map(rel),
             watch_outside_hover:opening_area_hovered && !inside,
             click_through: minimal_strip && !self.open && self.position_drag.is_none(),
-            notice_hit:notice_shape.into_iter().chain(notice_details).chain(below_messenger_rects.iter().copied()).chain(below_health_rects.iter().copied()).chain(below_detail_rect).chain(messenger_rect).chain(self.shelf_menu_rect).reduce(|a,b|a.union(b)).map(rel),
-            top_bar_notice:top_bar_notice.into_iter().chain(notice_details.map(|r|r.intersect(ui.max_rect()))).chain(below_messenger_rects.iter().copied()).chain(below_health_rects.iter().copied()).chain(below_detail_rect).filter(|r|r.is_positive()).reduce(|a,b|a.union(b)).map(rel),
+            notice_hit:notice_shape.into_iter().chain(notice_details).chain(below_messenger_rects.iter().copied()).chain(below_health_rects.iter().copied())
+                .chain(below_info_rects.iter().copied()).chain(below_detail_rect).chain(messenger_rect).chain(self.shelf_menu_rect).reduce(|a,b|a.union(b)).map(rel),
+            top_bar_notice:top_bar_notice.into_iter().chain(notice_details.map(|r|r.intersect(ui.max_rect()))).chain(below_messenger_rects.iter().copied()).chain(below_health_rects.iter().copied())
+                .chain(below_info_rects.iter().copied()).chain(below_detail_rect).filter(|r|r.is_positive()).reduce(|a,b|a.union(b)).map(rel),
             file_drop_zone,
             expanded: self.open,
             editing,

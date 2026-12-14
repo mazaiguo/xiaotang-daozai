@@ -6075,7 +6075,9 @@ fn push_body_notice_below_island_keeps_the_resident_bar_visible(){
     };
     h.app.receive_plugin_notice(crate::plugin_notice::Event::Completed(notice));
     for _ in 0..60{h.frame(vec![]);}
-    assert!(h.app.plugin_notice_detail_open() && !h.app.open,"正文推送的内容卡浮在岛下，岛保持收起");
+    assert!(!h.app.plugin_notice_detail_open(),"正文推送走岛下并排卡，不占用内容卡");
+    assert!(!h.app.open,"正文推送不能整块展开岛");
+    assert_eq!(h.app.plugin_notice_ui.info.len(),1);
     assert!(h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t)if t.galley.text()=="09:41"&&t.opacity_factor>0.9)),
         "内容卡浮在岛下时岛体的常驻条（时钟）必须照常显示，不能变成空黑条");
     let title=h.shapes.iter().find_map(|s|match &s.shape{
@@ -6083,6 +6085,47 @@ fn push_body_notice_below_island_keeps_the_resident_bar_visible(){
         _=>None,
     }).expect("内容卡标题应显示在岛下");
     assert!(title.top()>=crate::app::BAR_H+6.0,"内容卡浮在岛体下方");
+}
+#[cfg(windows)]
+#[test]
+fn push_body_notices_stack_below_each_other_and_stay_below_the_open_island(){
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();
+    for _ in 0..30{h.frame(vec![]);}
+    let card=|id:&str,title:&str|crate::plugin_notice::Completion{
+        source:"example.agent".into(),name:"示例助手".into(),id:id.into(),
+        session:None,markdown:"Desktop / Claude Code 已完成".into(),title:Some(title.into()),icon:None,
+        action_label:None,interaction:None,push_body:true,
+    };
+    h.app.receive_plugin_notice(crate::plugin_notice::Event::Completed(card("task-1","任务完成一")));
+    h.app.receive_plugin_notice(crate::plugin_notice::Event::Completed(card("task-2","任务完成二")));
+    for _ in 0..60{h.frame(vec![]);}
+    assert_eq!(h.app.plugin_notice_ui.info.len(),2,"多条任务同时到达应并排各推一张卡");
+    let rect=|h:&H,id:&str|h.ctx.read_response(egui::Id::new(("card",true,("plugin-detail-close","example.agent",id.to_string())))).expect("并排卡应可点击").rect;
+    let first=rect(&h,"task-1");let second=rect(&h,"task-2");
+    assert!(first.bottom()<=second.top()+0.5,"先到的卡在上，后到的往下错开 {first:?} {second:?}");
+    // 收起态岛右侧的未读栈显示 herdr 来源图标。
+    let icon=h.ctx.read_response(egui::Id::new(("card",true,("plugin-stack","example.agent")))).expect("岛右侧应显示 herdr 提醒图标").rect;
+    assert!(icon.left()>WIN_W/2.0,"herdr 图标在岛体右侧 {icon:?}");
+    // 鼠标悬停展开岛体：并排卡照常留在岛下，不占用岛上的信息展示。
+    h.hover(Pos2::new(WIN_W/2.0,12.0),1.5);
+    assert!(h.app.open);
+    let win=Rect::from_min_size(Pos2::ZERO,Vec2::new(WIN_W,WIN_H));
+    let panel=h.app.island_rect(win,crate::app::PW,h.app.expanded_height());
+    for id in ["task-1","task-2"] {
+        let r=rect(&h,id);
+        assert!(r.top()>=panel.bottom(),"并排卡应留在展开的岛体下方 {r:?} {panel:?}");
+    }
+    // ✕ 只收自己那张。
+    h.click(rect(&h,"task-2").center());
+    for _ in 0..3{h.frame(vec![]);}
+    assert_eq!(h.app.plugin_notice_ui.info.len(),1);
+    assert_eq!(h.app.plugin_notice_ui.info[0].id,"task-1","✕ 只收它自己那张卡");
+    // 收起岛后点右侧来源图标：整组收起剩余的并排卡。
+    h.cursor=None;for _ in 0..90{h.frame(vec![]);}
+    let icon=h.ctx.read_response(egui::Id::new(("card",true,("plugin-stack","example.agent")))).expect("收起后岛右侧仍显示提醒图标").rect;
+    h.click(icon.center());
+    for _ in 0..3{h.frame(vec![]);}
+    assert!(h.app.plugin_notice_ui.info.is_empty(),"点来源图标整组收起并排卡");
 }
 #[test]
 fn focus_completion_offers_starting_the_break(){

@@ -466,6 +466,9 @@ struct Output {
     canvas: Option<Value>,
     #[serde(default)]
     notice: Option<ScriptNotice>,
+    /// 一次刷新返回多条提醒：与单条 notice 二选一或并用，宿主逐条校验转发。
+    #[serde(default)]
+    notices: Option<Vec<ScriptNotice>>,
     pinned: Option<pinned::Pinned>,
     #[serde(default)]
     storage: Value,
@@ -1455,6 +1458,18 @@ impl Package {
                 return Err(fail("插件提醒需要声明 notice 能力"));
             }
             notice.validate(logs)?;
+        }
+        if let Some(notices) = &mut output.notices {
+            if !self.manifest.has_capability("notice") {
+                return Err(fail("插件提醒需要声明 notice 能力"));
+            }
+            if notices.len() > 8 {
+                logs.push(format!("notices 共 {} 条，一次刷新最多转发 8 条", notices.len()));
+                notices.truncate(8);
+            }
+            for notice in notices {
+                notice.validate(logs)?;
+            }
         }
         if output.pinned.as_ref().is_some_and(|pinned| !has(Surface::IslandPinned) || !pinned.valid()) {
             return Err(fail("常驻位需要声明 island.pinned 并返回符合格式的 pinned"));
@@ -2553,16 +2568,23 @@ impl LocalPlugins {
                 Ok(Some(ref output)) if preserve_status && output.status.as_ref().is_none_or(|status| {
                     status.state == crate::plugin_status::StatusState::Offline
                 }) => {}
-                Ok(Some(Output { card, marker, quota, status, notice, next_refresh_at, pinned, goto, form_reads, .. })) => {
+                Ok(Some(Output { card, marker, quota, status, notice, notices, next_refresh_at, pinned, goto, form_reads, .. })) => {
                     if let Some((event, page)) = job.keyboard_event.zip(goto) {
                         self.keyboard_jump = Some((event, page));
                     }
                     #[cfg(windows)]
-                    if let Some(notice) = notice {
-                        self.interactions.notices.insert(id.clone(), notice);
+                    {
+                        if let Some(notice) = notice {
+                            self.interactions.notices.entry(id.clone()).or_default().push(notice);
+                        }
+                        for notice in notices.into_iter().flatten() {
+                            self.interactions.notices.entry(id.clone()).or_default().push(notice);
+                        }
                     }
                     #[cfg(not(windows))]
-                    let _ = notice;
+                    {
+                        let _ = (notice, notices);
+                    }
                     // 切页前受理的动作和事件照常生效，页面由新入口的刷新绘制。
                     if stale_view { continue; }
                     let previous = self.status.get(&id).and_then(|result| result.as_ref().ok()).map(|(_, status)| status);

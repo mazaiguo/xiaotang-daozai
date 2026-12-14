@@ -96,19 +96,20 @@ function evalSnap(snap, input) {
 
   // ---- notice:blocked/done 转变时弹系统提醒(岛上被歌词等占住时也能看到) ----
   var nz = notices(agents, input);
-  if (nz.notice) out.notice = nz.notice;
+  if (nz.notices && nz.notices.length) out.notices = nz.notices;
   out.storage = nz.storage;
   return out;
 }
 
 // 弹提醒的去重状态:storage.seen 记每个 address 已提醒过的 `状态:turn`;
 // blocked/done 才弹,id 拼上 turn——同一 agent 新一轮可再次提醒。
-// 宿主按 id 去重且每插件 60s 一条,这里每轮刷新至多返回一条(最后一个转变)。
+// 宿主按 id 去重且同一轮可并排转发多条,这里把本轮所有转变都带上;
+// 一次刷新至多 8 条,超出部分宿主会截断(极端情况:数十个 agent 同轮翻转)。
 // 首次运行(无 storage)只记基线,不弹历史状态;错误页不动 storage。
 function notices(agents, input) {
   var prev = input && input.storage && input.storage.seen ? input.storage.seen : null;
   var seen = {};
-  var notice = null;
+  var notices = [];
   for (var i = 0; i < agents.length; i++) {
     var a = agents[i];
     var addr = a.address || a.where || String(i);
@@ -117,14 +118,14 @@ function notices(agents, input) {
     seen[addr] = key;
     if (!prev || prev[addr] === key) continue;
     if (a.status === "blocked") {
-      notice = { id: "herdr-blocked-" + addr + "-" + (a.turn || 0),
-        title: "Herdr 需要你", body: clip(a.where, 40) + " 停住等你处理" };
+      notices.push({ id: "herdr-blocked-" + addr + "-" + (a.turn || 0),
+        title: "Herdr 需要你", body: clip(a.where, 40) + " 停住等你处理" });
     } else if (a.status === "done") {
-      notice = { id: "herdr-done-" + addr + "-" + (a.turn || 0),
-        title: "Herdr 任务完成", body: clip(a.where, 40) + " 已完成" };
+      notices.push({ id: "herdr-done-" + addr + "-" + (a.turn || 0),
+        title: "Herdr 任务完成", body: clip(a.where, 40) + " 已完成" });
     }
   }
-  return { notice: notice, storage: { seen: seen } };
+  return { notices: notices, storage: { seen: seen } };
 }
 
 // 岛面常驻 canvas:三个计数各上一个颜色(0 不显示);宿主规定常驻画布高 22、宽<=156
