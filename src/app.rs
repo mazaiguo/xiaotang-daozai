@@ -1317,7 +1317,8 @@ impl App {
             health_time: false,
             remind_t: Spring::new(1.0, 400.0, 0.8),
             last_reminder: 0.0,
-            health_pending: model::load_health_pending(),
+            // 待处理标志只在内存：重启即重新计时，避免 ✕ 留下的状态把后续提醒永久卡住。
+            health_pending: [false;2],
             fullscreen_hidden: false,
             sit_start: 0.0,
             sit_t: Spring::new(1.0, 400.0, 0.8),
@@ -5393,7 +5394,6 @@ impl App {
         if !self.settings.notifications && self.health_pending.iter().any(|pending| *pending) {
             // 清理关闭提醒时留下的待处理状态，保留计时，恢复提醒后可以正常触发。
             self.health_pending = [false, false];
-            model::save_health_pending(self.health_pending);
             self.clear_module_reminders(WATER_PAGE);
         }
         let health_reminders_active = self.settings.notifications && self.module_on(WATER_PAGE) && self.remind_window(env);

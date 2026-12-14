@@ -389,17 +389,9 @@ impl App {
     }
     pub(crate) fn confirm_health_reminder(&mut self,kind:HealthReminder) {
         self.health_pending[kind as usize]=false;
-        crate::model::save_health_pending(self.health_pending);
         match kind {HealthReminder::Water=>self.last_reminder=self.t,HealthReminder::Sit=>self.sit_start=self.t}
         self.alerts.retain(|a|a.health()!=Some(kind));
         self.health_cards.retain(|card|card.health()!=Some(kind));
-        if self.notice.as_ref().is_some_and(|a|a.health()==Some(kind)){self.notice=None;}
-        if self.hud_notice.as_ref().is_some_and(|a|a.health()==Some(kind)){self.hud_notice=None;}
-    }
-    /// 手动关闭岛下常驻的健康提醒卡：只收起卡片，不确认提醒，岛面常驻入口继续保留待处理。
-    pub(crate) fn dismiss_health_card(&mut self) {
-        let Some(kind)=self.health_cards.pop_front().and_then(|card|card.health()) else {return;};
-        self.alerts.retain(|a|a.health()!=Some(kind));
         if self.notice.as_ref().is_some_and(|a|a.health()==Some(kind)){self.notice=None;}
         if self.hud_notice.as_ref().is_some_and(|a|a.health()==Some(kind)){self.hud_notice=None;}
     }
@@ -637,7 +629,6 @@ impl App {
         if let Some(kind)=a.health() {
             if !self.settings.notifications || self.health_pending[kind as usize]{return;}
             self.health_pending[kind as usize]=true;
-            crate::model::save_health_pending(self.health_pending);
         }
         // 通知仅保存在本次运行的内存中。
         if matches!(a.source, AlertSource::Internal | AlertSource::MailCode(..)) {
@@ -1100,7 +1091,8 @@ impl App {
             }
         }
         if crate::paint::close_button(c,card_w-20.0,cy,"health-card-close"){
-            self.dismiss_health_card();
+            // ✕ 视为确认本次提醒：关闭卡片并重置计时，下个周期到点再提醒，避免待处理状态把后续提醒全部卡住。
+            self.confirm_health_reminder(kind);
         }
     }
     /// v0.5.4：可交互音量条。样式参考 oyenza-studio（MIT）的 HUD 音量条：

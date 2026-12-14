@@ -81,7 +81,7 @@ fn health_badges_confirm_independently_and_do_not_record_water(){
 }
 
 #[test]
-fn health_pending_survives_restart_and_day_change(){
+fn health_pending_resets_on_restart_and_day_change(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=due();
     h.app=App::new(&h.ctx,Options{fetch_lyrics:false,pet_idle:1e9});h.frame(vec![]);
     h.t+=24.0*3600.0;
@@ -89,8 +89,10 @@ fn health_pending_survives_restart_and_day_change(){
     let _=h.ctx.run(egui::RawInput{screen_rect:Some(Rect::from_min_size(Pos2::ZERO,Vec2::new(crate::app::CANVAS_W,WIN_H))),time:Some(h.t),..Default::default()},|ctx|{
         egui::CentralPanel::default().show(ctx,|ui|{h.app.frame(ui,Rect::from_min_size(Pos2::ZERO,Vec2::new(WIN_W,WIN_H)),&env);});
     });
-    assert_eq!(h.app.health_pending,[true,true]);h.frame(vec![]);
-    assert!(badge(&h,"water").width()>10.0 && badge(&h,"sit").width()>10.0,"重启和跨天保留待处理提醒");
+    // 重启不加载上一轮的待处理残留（旧的持久化会把 ✕ 留下的状态变成永久静音）：
+    // 从零重新计时，跨天到点照常弹出新提醒。
+    assert_eq!(h.app.health_card_kind(),Some(crate::extras::HealthReminder::Water),"跨天到点照常弹出新提醒，喝水在前");
+    assert_eq!(h.app.health_pending,[true,true]);
     h.app.show_page(crate::app::WATER_PAGE);h.app.sit_mode=true;
     h.hover(H::local(280.0,80.0),1.0);
     assert!(h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t)if t.galley.text()=="待活动")));
@@ -163,8 +165,11 @@ fn health_cards_stay_below_the_island_until_manually_closed(){
     let close=h.ctx.read_response(egui::Id::new(("card",true,"health-card-close"))).expect("卡片右上角必须有关闭按钮").rect;
     h.hover(close.center(),0.5);h.click(close.center());
     assert!(h.app.health_card_kind().is_none(),"「✕」人工关闭收起卡片");
-    assert!(h.app.health_pending[0],"关闭不等于确认，待处理仍保留");
-    assert!(badge(&h,"water").width()>10.0,"关闭后岛面常驻入口保留");
+    // ✕ 视为确认本次提醒：待处理清空、计时重置，下个周期到点照常再提醒，不会被残留状态卡住。
+    assert!(!h.app.health_pending[0],"✕ 关闭即确认本次提醒");
+    assert!((h.app.last_reminder-h.t).abs()<0.1,"✕ 关闭重置喝水计时，下个周期照常提醒");
+    for _ in 0..3{h.frame(vec![]);}
+    assert!(h.ctx.read_response(egui::Id::new(("card",true,"health-water"))).is_none(),"确认后岛面待处理角标消失");
 }
 
 #[test]
@@ -206,7 +211,6 @@ fn health_fullscreen_hidden_keeps_pending_silent_and_returns_as_badges(){
     assert!(h.app.notice.is_none() && h.app.alerts.is_empty(),"全屏期间不弹出健康提醒");
     assert!(h.app.health_badges().is_empty(),"全屏隐藏期间不显示健康常驻图标");
     assert!(!h.cmds.iter().any(|cmd|matches!(cmd,crate::app::Cmd::Notify(..))),"开启声音也不能发送系统通知或响铃");
-    assert_eq!(crate::model::load_health_pending(),[true,true]);
     let count=h.app.history.len();h.t+=500.0*60.0;h.frame(vec![]);
     h.fullscreen=false;h.frame(vec![]);
     assert!(h.app.notice.is_none() && h.app.alerts.is_empty(),"退出全屏不补弹横幅");
